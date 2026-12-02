@@ -82,21 +82,8 @@ class _SearchHighlightDelegate(QStyledItemDelegate):
 class ImportSplitPage(WizardPage):
     title = "1. Import & Split Review"
     description = (
-        "Import a FRET project export, or a plain NuSMV/nuXmv .smv file (VAR declarations plus "
-        "one or more LTLSPEC statements -- each becomes its own requirement, picked up as "
-        "past-time or future-time based on whether it uses any H/O/S/Y/Z operator), pick one "
-        "requirement from it, and let an LLM suggest whether it should be split into "
-        "independent sub-properties. Review and accept/reject "
-        "the suggestion, then have the LLM perform the split -- the sub-formulas are editable "
-        "before moving on to validation. Accepting a split saves it as a new copy of the FRET "
-        "file (the original is never modified) with the sub-formulas appended as requirements "
-        "nested under the original, shown here as a dropdown. New Requirement writes one from "
-        "natural language (the LLM drafts the ptLTL/ftLTL), Edit Requirement changes any "
-        "requirement's text or formulas, and Variable Table lists every variable, with Add Variable and Edit Variable to declare new ones or change their type, role, range and topic -- each is "
-        "saved to the same copy, as is Save for deletions and assumption changes. The Assumption checkbox marks a "
-        "requirement as an environment constraint rather than a system guarantee (seeded from "
-        "FRET's \"*_assumption\" naming convention, correct it if wrong) -- used by the "
-        "realizability check on page 3."
+        "Import a FRET export or .smv file, pick a requirement, and let the LLM suggest and "
+        "perform a split. Changes are saved to a copy; the original file is never modified."
     )
 
     def __init__(self, state: ProjectState, parent=None):

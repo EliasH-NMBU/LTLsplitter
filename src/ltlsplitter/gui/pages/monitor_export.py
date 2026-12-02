@@ -86,19 +86,8 @@ class _VariableColumn:
 class MonitorExportPage(WizardPage):
     title = "4. Ogma/Copilot Export"
     description = (
-        "Ogma/Copilot only understands past-time LTL (H/O/S/Y) -- every property exported here "
-        "is built from each requirement's pt form, never its ft form; there's no future-time "
-        "support to fall back on. Group the variables first -- each group is its own column, "
-        "side by side (scroll right for more); drag variables out of \"Unassigned Variables\" "
-        "into a group, double-click a group's name to rename it, × to remove it. Then "
-        "click \"Auto Sort\" to sort requirements into whichever group covers all of their "
-        "variables; a requirement whose variables span more than one group is left in "
-        "\"Unassigned Requirements\" for you to place by hand. Click a requirement to see just "
-        "the variables it references. Each group becomes its own separate ROS2 Copilot monitor "
-        "package, so a large system doesn't have to ship as one monolithic monitor. This "
-        "produces a source package, not a running monitor -- see README.md's \"Using the "
-        "generated monitor\" section for the compile/build/run steps (runhaskell, colcon build) "
-        "and how to read violations off the generated handler topics."
+        "Group variables, then Auto Sort the requirements into groups. Each group is exported "
+        "(ptLTL only) as its own ROS 2 monitor package; see the README to build and run it."
     )
 
     def __init__(self, state: ProjectState, parent=None):
@@ -115,8 +104,7 @@ class MonitorExportPage(WizardPage):
         self.content_layout.addWidget(self.source_file_label)
 
         topics_label = QLabel(
-            "Variable subscriptions (ROS topics the generated monitor subscribes to for each "
-            "variable's live value -- double-click Topic to edit; defaults to /<variable name>):"
+            "ROS topic per variable (double-click to edit):"
         )
         topics_label.setWordWrap(True)
         self.content_layout.addWidget(topics_label)
@@ -128,8 +116,7 @@ class MonitorExportPage(WizardPage):
         self.content_layout.addWidget(self.topics_tree)
 
         self.content_layout.addWidget(QLabel(
-            "Variable groups -- one column per group, side by side (drag variables between "
-            "columns; double-click a group's name to rename it, × to remove it):"
+            "Variable groups (drag variables between columns; double-click a name to rename):"
         ))
         variable_actions_row = QHBoxLayout()
         add_variable_group_button = compact(QPushButton("Add Group"))

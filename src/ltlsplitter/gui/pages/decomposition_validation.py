@@ -23,9 +23,8 @@ _API_KEY_SETTING = "anthropic/api_key"
 class DecompositionValidationPage(WizardPage):
     title = "2. Decomposition Validation"
     description = (
-        "nuXmv, Spot, and SPIN each independently check that the sub-formulas' conjunction is "
-        "logically equivalent to the original requirement, and that no single sub-formula is -- "
-        "by itself -- already equivalent to the whole original."
+        "nuXmv, Spot and SPIN check that the parts together equal the original, and that no "
+        "single part already does."
     )
 
     def __init__(self, state: ProjectState, parent=None):

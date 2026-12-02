@@ -13,14 +13,8 @@ from ltlsplitter.gui.theme import compact, set_status
 class RealizabilityCheckPage(WizardPage):
     title = "3. Realizability Check"
     description = (
-        "Checks whether a system strategy exists that satisfies the entire current system -- "
-        "every requirement in the imported FRET file, counted exactly once (a split's "
-        "sub-formulas once saved stand in for the original they came from, since stage 2 "
-        "already proved they're equivalent to it) -- against any adversarial sequence of input "
-        "values. Requirements marked as assumptions (page 1's checkbox) are treated as "
-        "environment constraints (A -> G) rather than system guarantees. Strix (game synthesis, "
-        "future-time LTL) and Kind2 (SMT/k-induction contract analysis, understands typed "
-        "variables natively) run side by side as a cross-check."
+        "Checks with Strix and Kind2 that the whole system can satisfy all its requirements "
+        "for any input. Requirements marked as assumptions constrain the environment instead."
     )
 
     def __init__(self, state: ProjectState, parent=None):
