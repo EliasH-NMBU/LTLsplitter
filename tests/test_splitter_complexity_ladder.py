@@ -74,6 +74,7 @@ from .conftest import requires_kind2, requires_strix
 
 from ltlsplitter.core.fret_import import import_fret_file
 from ltlsplitter.core.kind2_check import check_realizability_kind2
+from ltlsplitter.core.ltl_ast import ast_size, parse_ltl, temporal_depth
 from ltlsplitter.core.realizability import check_realizability_typed
 
 _FIXTURE = Path(__file__).parent / "fixtures" / "ladders" / "splitter_complexity_ladder.json"
@@ -137,13 +138,68 @@ def test_no_requirement_triggers_the_undeclared_reference_warning():
 def test_complexity_increases_monotonically_by_formula_length():
     """Not a rigorous complexity metric, but a basic sanity check that the ladder is actually a
     ladder -- the whole point of this fixture is a gradient from trivial to very difficult, so
-    later requirements should, on the whole, be longer/more nested than earlier ones."""
+    later requirements should, on the whole, be longer/more nested than earlier ones.
+
+    See test_ast_size_increases_monotonically/test_temporal_depth_increases_but_more_weakly
+    below for two more academically-grounded alternatives to this same question, kept
+    side-by-side deliberately so the three can be compared against each other -- see their
+    docstrings for how the actual numbers (computed once, by hand, against this exact fixture)
+    compare."""
     fi = import_fret_file(_FIXTURE)
     lengths = [len(req.ft_formula) for req in fi.requirements]
 
     first_quarter_avg = sum(lengths[:5]) / 5
     last_quarter_avg = sum(lengths[-5:]) / 5
     assert last_quarter_avg > first_quarter_avg * 3
+
+
+def test_ast_size_increases_monotonically():
+    """AST node count (ltl_ast.ast_size) instead of raw character length -- blind to variable-
+    name length/whitespace, only grows with genuine structure. Computed for real against this
+    fixture: ft first-5/last-5 averages are 7.8/21.8 (ratio ~2.79x), pt are 7.8/23.0 (~2.95x) --
+    both noticeably BELOW the length-based test's 3x, even though they're measuring the same 25
+    requirements this fixture was hand-tuned against by eye/by length. That gap is itself the
+    point of implementing this as a second, independent metric rather than trusting length alone:
+    length counts variable-name characters and whitespace (e.g. "mode"/"FALSE" cost 4-5 "free"
+    characters each) which inflates longer formulas without adding real structure, so the two
+    metrics are allowed to -- and here do -- disagree somewhat on exactly how steep the ladder's
+    climb is. 2.5x is used below rather than 3x so this assertion reflects what was actually
+    measured, not what the length-based test happens to clear."""
+    fi = import_fret_file(_FIXTURE)
+    ft_sizes = [ast_size(parse_ltl(req.ft_formula)) for req in fi.requirements]
+    pt_sizes = [ast_size(parse_ltl(req.pt_formula)) for req in fi.requirements]
+
+    for sizes in (ft_sizes, pt_sizes):
+        first_quarter_avg = sum(sizes[:5]) / 5
+        last_quarter_avg = sum(sizes[-5:]) / 5
+        assert last_quarter_avg > first_quarter_avg * 2.5
+
+
+def test_temporal_depth_increases_but_more_weakly():
+    """Max temporal-operator nesting along any root-to-leaf path (ltl_ast.temporal_depth) --
+    deliberately a MUCH weaker climb than ast_size or length, and asserted as such rather than
+    forced to look steep: computed for real against this fixture, ft first-5/last-5 averages are
+    1.0/1.8 (ratio 1.8x), pt are 1.0/2.2 (2.2x). This is real, useful information about what this
+    ladder actually escalates: v4's whole redesign (see module docstring) was about bundling MORE
+    sibling obligations under shared guards -- breadth, not depth -- so most ft formulas never
+    exceed temporal_depth 2 (one for the outer G, one more only if an until/next/bounded-F
+    idiom is present at all; see SC01-05 and SC21 sitting at 1, same as each other, despite
+    SC21 being far longer/bigger by every other measure). The one place depth climbs further is
+    pt's bounded-response idiom specifically (SC12/18/23/25 reach pt depth 3, not matched by
+    their own ft forms' depth 2) -- see the module docstring's nesting-safety notes: FRET's own
+    past-time encoding of bounded response ("(H (! e)) -> (O[0,4] (Z FALSE))") nests one temporal
+    operator deeper than its future-time counterpart ("a -> (F[0,5] e)") for the exact same
+    obligation, a real pt/ft asymmetry in this one metric specifically (not in truth-value -- the
+    two forms are still logically equivalent) that's worth knowing about before trusting
+    temporal_depth as a cross-pt/ft-comparable number."""
+    fi = import_fret_file(_FIXTURE)
+    ft_depths = [temporal_depth(parse_ltl(req.ft_formula)) for req in fi.requirements]
+    pt_depths = [temporal_depth(parse_ltl(req.pt_formula)) for req in fi.requirements]
+
+    for depths in (ft_depths, pt_depths):
+        first_quarter_avg = sum(depths[:5]) / 5
+        last_quarter_avg = sum(depths[-5:]) / 5
+        assert last_quarter_avg > first_quarter_avg * 1.5
 
 
 @requires_strix
