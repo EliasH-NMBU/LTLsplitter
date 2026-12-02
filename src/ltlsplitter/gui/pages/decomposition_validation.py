@@ -185,6 +185,7 @@ class DecompositionValidationPage(WizardPage):
             validation=validation,
             declared_names={v.name for v in self.state.fret_import.variables},
             source_file=self.state.fret_import_path,
+            variables=self.state.fret_import.variables,
         )
         try:
             path = append_evaluation(self.state.use_case_dir, row)

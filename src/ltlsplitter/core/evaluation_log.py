@@ -5,7 +5,11 @@ appended every time a decomposition is validated on page 2.
 Complexity is core/complexity.py's score (operators + 0.5 x distinct variables), computed
 separately for the ptLTL and ftLTL forms since they differ in size for the same obligation.
 "Delta" is always decomposition minus original, so a positive delta total is the overhead a
-split adds and a negative delta mean is how much smaller the average part is."""
+split adds and a negative delta mean is how much smaller the average part is.
+
+The AST columns (core/ast_complexity.py) sit next to that score: AST size and temporal depth
+for both forms, plus Spot's size and hierarchy class for the ft form. Per-part values are
+space-separated in sub_requirement_ids order; "n/a" marks a value that couldn't be computed."""
 
 from __future__ import annotations
 
@@ -15,8 +19,9 @@ from datetime import datetime
 from pathlib import Path
 from statistics import mean
 
+from ltlsplitter.core.ast_complexity import AstComplexity, ast_complexity
 from ltlsplitter.core.complexity import formula_complexity
-from ltlsplitter.core.models import DecompositionValidation, FretRequirement, SubFormula, ToolCheckResult
+from ltlsplitter.core.models import DecompositionValidation, FretRequirement, SubFormula, ToolCheckResult, Variable
 
 EVALUATION_FILE_NAME = "decomposition_evaluations.csv"
 _TOOLS = ("nuXmv", "Spot", "SPIN")
@@ -39,6 +44,24 @@ COLUMNS = (
     "delta_total_complexity_ft",
     "delta_mean_complexity_pt",
     "delta_mean_complexity_ft",
+    "original_ast_size_pt",
+    "original_ast_size_ft",
+    "original_temporal_depth_pt",
+    "original_temporal_depth_ft",
+    "original_spot_size_ft",
+    "original_spot_class_ft",
+    "decomp_ast_sizes_pt",
+    "decomp_ast_sizes_ft",
+    "decomp_temporal_depths_pt",
+    "decomp_temporal_depths_ft",
+    "decomp_spot_sizes_ft",
+    "decomp_spot_classes_ft",
+    "decomp_total_ast_size_pt",
+    "decomp_total_ast_size_ft",
+    "decomp_max_ast_size_pt",
+    "decomp_max_ast_size_ft",
+    "decomp_max_temporal_depth_pt",
+    "decomp_max_temporal_depth_ft",
     "soundness_nuxmv",
     "soundness_spot",
     "soundness_spin",
@@ -86,6 +109,41 @@ def _complexity_columns(original: str, parts: list[str], suffix: str, declared: 
     }
 
 
+_AST_FIELDS = (
+    ("ast_size", "pt", "ast_size_pt"),
+    ("ast_size", "ft", "ast_size_ft"),
+    ("temporal_depth", "pt", "temporal_depth_pt"),
+    ("temporal_depth", "ft", "temporal_depth_ft"),
+    ("spot_size", "ft", "spot_size_ft"),
+    ("spot_class", "ft", "spot_class_ft"),
+)
+
+
+def _na(value) -> str | int:
+    return "n/a" if value is None else value
+
+
+def _ast_columns(requirement: FretRequirement, sub_formulas: list[SubFormula], variables: list[Variable] | None) -> dict:
+    original = ast_complexity(requirement.pt_formula, requirement.ft_formula, variables)
+    parts: list[AstComplexity] = [ast_complexity(s.pt_formula, s.ft_formula, variables) for s in sub_formulas]
+    row = {}
+    for metric, form, attr in _AST_FIELDS:
+        row[f"original_{metric}_{form}"] = _na(getattr(original, attr))
+        plural = "spot_classes" if metric == "spot_class" else f"{metric}s"
+        row[f"decomp_{plural}_{form}"] = " ".join(
+            str(_na(getattr(p, attr))) for p in parts
+        )
+    for metric, form, attr in _AST_FIELDS[:4]:
+        values = [getattr(p, attr) for p in parts]
+        known = values and all(v is not None for v in values)
+        if metric == "ast_size":
+            row[f"decomp_total_ast_size_{form}"] = sum(values) if known else "n/a"
+            row[f"decomp_max_ast_size_{form}"] = max(values) if known else "n/a"
+        else:
+            row[f"decomp_max_temporal_depth_{form}"] = max(values) if known else "n/a"
+    return row
+
+
 def _status(result: ToolCheckResult | None) -> str:
     if result is None:
         return "NOT_RUN"
@@ -124,6 +182,7 @@ def evaluation_row(
     declared_names: set[str] | None = None,
     source_file: str = "",
     timestamp: datetime | None = None,
+    variables: list[Variable] | None = None,
 ) -> dict:
     row = {
         "timestamp": (timestamp or datetime.now()).isoformat(timespec="seconds"),
@@ -136,6 +195,7 @@ def evaluation_row(
     }
     row |= _complexity_columns(requirement.pt_formula, [s.pt_formula for s in sub_formulas], "pt", declared_names)
     row |= _complexity_columns(requirement.ft_formula, [s.ft_formula for s in sub_formulas], "ft", declared_names)
+    row |= _ast_columns(requirement, sub_formulas, variables)
     for tool in _TOOLS:
         row[f"soundness_{tool.lower()}"] = _status(_tool_result(validation.equivalence, tool))
         row[f"semantic_spread_{tool.lower()}"] = _spread_status(validation, tool)
@@ -143,13 +203,30 @@ def evaluation_row(
 
 
 def append_evaluation(folder: str | Path, row: dict) -> Path:
-    """Appends `row` to the use case's CSV, writing the header first if the file is new."""
+    """Appends `row` to the use case's CSV, writing the header first if the file is new. A file
+    written before columns were added is first rewritten under the current header (old rows
+    keep their values; the new columns are left empty for them), so columns never misalign."""
     path = Path(folder) / EVALUATION_FILE_NAME
     path.parent.mkdir(parents=True, exist_ok=True)
     is_new = not path.exists() or path.stat().st_size == 0
+    if not is_new:
+        _upgrade_header(path)
     with path.open("a", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=COLUMNS)
         if is_new:
             writer.writeheader()
         writer.writerow({key: row.get(key, "") for key in COLUMNS})
     return path
+
+
+def _upgrade_header(path: Path) -> None:
+    with path.open(newline="") as handle:
+        reader = csv.DictReader(handle)
+        if tuple(reader.fieldnames or ()) == COLUMNS:
+            return
+        old_rows = list(reader)
+    with path.open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=COLUMNS)
+        writer.writeheader()
+        for old in old_rows:
+            writer.writerow({key: old.get(key, "") for key in COLUMNS})

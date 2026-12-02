@@ -890,3 +890,40 @@ def test_search_with_only_unformalized_requirements_says_so(qtbot, monkeypatch):
 
     assert "1 have no formula" in calls[0]
     assert page._llm_thread is None
+
+
+# -- AST complexity button -------------------------------------------------------------------
+
+
+def test_ast_complexity_button_shows_original_and_parts(qtbot, monkeypatch):
+    from ltlsplitter.core import ast_complexity as ac
+    from ltlsplitter.core.spot_complexity import SpotComplexity
+
+    monkeypatch.setattr(ac, "spot_complexity", lambda ft, _v: SpotComplexity(4, "safety"))
+    state = _state_with_import()
+    page = ImportSplitPage(state)
+    qtbot.addWidget(page)
+    page.on_show()
+    _select(page, "r1")
+    assert page.ast_complexity_label.text() == ""
+
+    page.ast_complexity_button.click()
+    assert page.ast_complexity_label.text() == (
+        "AST (r1): pt size 4, depth 1 | ft size 4, depth 1 | Spot size 4, safety"
+    )
+
+    state.split_accepted = True
+    state.sub_formulas = [SubFormula("r1.1", "(H a)", "(G a)"), SubFormula("r1.2", "(H b)", "(G b)")]
+    page.ast_complexity_button.click()
+    lines = page.ast_complexity_label.text().splitlines()
+    assert len(lines) == 3
+    assert lines[1] == "  r1.1: pt size 2, depth 1 | ft size 2, depth 1 | Spot size 4, safety"
+
+
+def test_ast_complexity_button_without_selection_shows_message(qtbot, monkeypatch):
+    shown = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **kw: shown.append(a))
+    page = ImportSplitPage(ProjectState())
+    qtbot.addWidget(page)
+    page.ast_complexity_button.click()
+    assert shown and page.ast_complexity_label.text() == ""

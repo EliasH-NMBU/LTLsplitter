@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from ltlsplitter.core.ast_complexity import ast_complexity, describe as describe_ast
 from ltlsplitter.core.complexity import formula_complexity
 from ltlsplitter.core.data_location import DATA_ROOT_SETTING, default_data_root
 from ltlsplitter.core.evaluation_log import ensure_use_case_folder
@@ -248,6 +249,18 @@ class ImportSplitPage(WizardPage):
         self.complexity_label.setWordWrap(True)
         self.complexity_label.setToolTip("Complexity = number of operators + 0.5 x number of distinct variables.")
         right.addWidget(self.complexity_label)
+
+        self.ast_complexity_button = compact(QPushButton("AST Complexity Score"))
+        self.ast_complexity_button.setToolTip(
+            "AST size and temporal depth from this project's LTL parser (pt and ft), plus Spot's "
+            "AST size and Manna-Pnueli hierarchy class (ft only). Covers the sub-formulas too once split."
+        )
+        self.ast_complexity_button.clicked.connect(self._on_ast_complexity_clicked)
+        right.addWidget(self.ast_complexity_button)
+        self.ast_complexity_label = QLabel()
+        self.ast_complexity_label.setWordWrap(True)
+        self.ast_complexity_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        right.addWidget(self.ast_complexity_label)
 
         self.suggest_button = compact(QPushButton("Suggest Split (LLM)"))
         self.suggest_button.clicked.connect(self._on_suggest_clicked)
@@ -521,11 +534,13 @@ class ImportSplitPage(WizardPage):
             self.formula_label.setText("(select a requirement)")
             self.variables_label.clear()
             self.complexity_label.clear()
+            self.ast_complexity_label.clear()
             self._refresh_sub_formula_list()
             return
         self.formula_label.setText(self._format_formulas(req.pt_formula, req.ft_formula, multiline=True))
         self.variables_label.setText(", ".join(req.variable_names) or "(none referenced)")
         self.complexity_label.setText("Complexity: " + self._complexity_text(req.pt_formula, req.ft_formula))
+        self.ast_complexity_label.clear()
         self._refresh_sub_formula_list()
 
     def _declared_names(self) -> set[str] | None:
@@ -543,6 +558,19 @@ class ImportSplitPage(WizardPage):
                 c = formula_complexity(formula, declared)
                 parts.append(f"{label} {c.score:g} ({c.operators} operators, {c.variables} variables)")
         return " | ".join(parts) or "(no formula)"
+
+    def _on_ast_complexity_clicked(self) -> None:
+        req = self._selected_requirement()
+        if req is None:
+            QMessageBox.information(self, "No requirement selected", "Import a FRET file and select a requirement first.")
+            return
+        variables = self.state.fret_import.variables if self.state.fret_import else []
+        lines = [f"AST ({req.reqid}): " + describe_ast(ast_complexity(req.pt_formula, req.ft_formula, variables))]
+        sub_formulas = self.state.active_sub_formulas()
+        if len(sub_formulas) >= 2:
+            for sub in sub_formulas:
+                lines.append(f"  {sub.id}: " + describe_ast(ast_complexity(sub.pt_formula, sub.ft_formula, variables)))
+        self.ast_complexity_label.setText("\n".join(lines))
 
     def _refresh_decomposition_complexity(self, req, sub_formulas) -> None:
         """Compares the original's complexity with the parts' -- the largest part is what a

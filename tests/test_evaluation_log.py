@@ -154,3 +154,53 @@ def test_validate_does_not_log_an_unsplit_requirement(qtbot, monkeypatch, tmp_pa
 
     assert not (tmp_path / "uc" / EVALUATION_FILE_NAME).exists()
     assert "isn't split" in page.log_label.text()
+
+
+# -- AST complexity columns ------------------------------------------------------------------
+
+
+def test_evaluation_row_ast_columns(monkeypatch):
+    from ltlsplitter.core import ast_complexity as ac
+    from ltlsplitter.core.spot_complexity import SpotComplexityError
+
+    def no_spot(*_args, **_kwargs):
+        raise SpotComplexityError("not installed")
+
+    monkeypatch.setattr(ac, "spot_complexity", no_spot)
+    row = evaluation_row("UC", _REQ, _SUBS, _validation())
+    # original (H (p -> (a & b))): H, ->, &, p, a, b = 6 nodes, depth 1 ; each part: H, ->, 2 atoms = 4
+    assert (row["original_ast_size_pt"], row["original_ast_size_ft"]) == (6, 6)
+    assert (row["original_temporal_depth_pt"], row["original_temporal_depth_ft"]) == (1, 1)
+    assert row["decomp_ast_sizes_pt"] == "4 4"
+    assert row["decomp_temporal_depths_ft"] == "1 1"
+    assert (row["decomp_total_ast_size_pt"], row["decomp_max_ast_size_ft"], row["decomp_max_temporal_depth_pt"]) == (8, 4, 1)
+    assert row["original_spot_size_ft"] == "n/a"
+    assert row["decomp_spot_classes_ft"] == "n/a n/a"
+
+
+def test_evaluation_row_ast_columns_with_spot(monkeypatch):
+    from ltlsplitter.core import ast_complexity as ac
+    from ltlsplitter.core.spot_complexity import SpotComplexity
+
+    monkeypatch.setattr(ac, "spot_complexity", lambda ft, _v: SpotComplexity(len(ft), "safety"))
+    row = evaluation_row("UC", _REQ, _SUBS, _validation())
+    assert row["original_spot_class_ft"] == "safety"
+    assert row["decomp_spot_sizes_ft"] == f"{len(_SUBS[0].ft_formula)} {len(_SUBS[1].ft_formula)}"
+
+
+def test_unparseable_part_gives_na():
+    subs = [SubFormula("r1.1", "H p -> a", "G p -> a"), _SUBS[1]]
+    row = evaluation_row("UC", _REQ, subs, _validation())
+    assert row["decomp_ast_sizes_pt"] == "n/a 4"
+    assert row["decomp_total_ast_size_pt"] == "n/a"
+
+
+def test_append_evaluation_upgrades_an_old_header(tmp_path):
+    path = tmp_path / EVALUATION_FILE_NAME
+    path.write_text("timestamp,requirement_id,soundness_spin\n2026-01-01,old,PASS\n")
+    append_evaluation(tmp_path, evaluation_row("UC", _REQ, _SUBS, _validation()))
+    with path.open() as handle:
+        rows = list(csv.DictReader(handle))
+    assert tuple(rows[0].keys()) == COLUMNS
+    assert (rows[0]["requirement_id"], rows[0]["soundness_spin"], rows[0]["original_ast_size_pt"]) == ("old", "PASS", "")
+    assert rows[1]["requirement_id"] == "r1"
