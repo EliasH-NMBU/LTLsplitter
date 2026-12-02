@@ -12,14 +12,9 @@ parenthesis", confirmed against the real binary there). Typed comparisons ("x > 
 are quoted as one opaque atomic proposition the same way, reusing `extract_typed_comparisons` --
 Spot's grammar only accepts bare-identifier atomic propositions otherwise.
 
-CAVEAT, carried over honestly rather than silently assumed: `%s`/`%h` as format codes for
-ltlfilt are not yet confirmed against a real Spot binary from this machine (no Spot install
-here -- see splitter_complexity_ladder.json's test module docstring for the same standing
-limitation on Strix/Kind2). If either code is wrong, `ltlfilt` itself will say so (a nonzero
-exit or an "unknown format sequence" message on stderr, not a silently-wrong number) --
-`_run_ltlfilt_format` surfaces that verbatim as a `SpotComplexityError` rather than guessing.
-Confirm both codes for real on a machine with Spot installed (e.g. the Linux box referenced in
-this project's history) before trusting this module's numbers."""
+Confirmed against Spot 2.16's `ltlfilt`: `%s` prints the formula size, but plain `%h` prints
+only a one-letter class code (`S`, `G`, `R`, ...); `%[v]h` is needed for the class name
+(`safety`, `guarantee`, `recurrence`, ...), so that is what this module asks for."""
 
 from __future__ import annotations
 
@@ -49,7 +44,7 @@ class SpotComplexity:
     two options to compare, not a bug in either one."""
 
     hierarchy_class: str
-    """One of Spot's six Manna-Pnueli/Chang-Manna-Pnueli classes (lowercase, as `%h` prints
+    """One of Spot's six Manna-Pnueli/Chang-Manna-Pnueli classes (lowercase, as `%[v]h` prints
     them): guarantee, safety, obligation, recurrence, persistence, reactivity."""
 
 
@@ -94,10 +89,10 @@ def _run_ltlfilt_format(formula: str, fmt: str) -> str:
 def spot_complexity(ft_formula: str, variables: list[Variable]) -> SpotComplexity:
     """Computes both metrics in a single `ltlfilt` call. Raises `SpotComplexityError` if Spot
     isn't installed, if the formula uses anything Spot's boolean-only atomic-proposition model
-    can't represent, or if `ltlfilt` itself rejects the `%s`/%h` format codes (see the module
+    can't represent, or if `ltlfilt` itself rejects the `%s`/`%[v]h` format codes (see the module
     docstring's caveat) -- never returns a silently-wrong number."""
     quoted = _quote_typed_comparisons(ft_formula, variables)
-    output = _run_ltlfilt_format(quoted, f"%s{_FIELD_SEPARATOR}%h")
+    output = _run_ltlfilt_format(quoted, f"%s{_FIELD_SEPARATOR}%[v]h")
     try:
         size_text, hierarchy_class = output.split(_FIELD_SEPARATOR)
         return SpotComplexity(ast_size=int(size_text), hierarchy_class=hierarchy_class.strip())
