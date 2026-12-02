@@ -16,7 +16,7 @@ from ltlsplitter.core.fret_import import import_fret_file
 from ltlsplitter.core.models import Variable, VariableRole, VariableType
 from ltlsplitter.core.spot_complexity import SpotComplexityError, spot_complexity
 
-_FIXTURE = Path(__file__).parent / "fixtures" / "splitter_complexity_ladder.json"
+_FIXTURE = Path(__file__).parent / "fixtures" / "ladders" / "splitter_complexity_ladder.json"
 
 
 @requires_spot

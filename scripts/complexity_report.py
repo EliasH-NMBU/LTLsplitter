@@ -23,7 +23,7 @@ from ltlsplitter.core.ltl_ast import ast_size, parse_ltl, temporal_depth  # noqa
 from ltlsplitter.core.realizability import ToolNotFoundError, _find_binary  # noqa: E402
 from ltlsplitter.core.spot_complexity import SpotComplexityError, spot_complexity  # noqa: E402
 
-_FIXTURE = Path(__file__).parent.parent / "tests" / "fixtures" / "splitter_complexity_ladder.json"
+_FIXTURE = Path(__file__).parent.parent / "tests" / "fixtures" / "ladders" / "splitter_complexity_ladder.json"
 
 
 def _spot_available() -> bool:
