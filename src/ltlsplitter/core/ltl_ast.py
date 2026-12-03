@@ -5,13 +5,10 @@ tests/test_splitter_complexity_ladder.py's `test_complexity_increases_monotonica
 `spot_complexity.py` is "option 2": the same question answered by shelling out to Spot's
 `ltlfilt` instead of parsing by hand, for both options to be compared against each other.
 
-This parser is deliberately scoped to exactly the grammar this project's own formulas use (both
-pt and ft forms, confirmed against every requirement in splitter_complexity_ladder.json and the
-real LiftPlusCruise fixture) -- not a general-purpose LTL/PSL parser. Every binary operation in
-FRET's own output is already fully parenthesized ("(a & b)", never bare "a & b"), so this parser
-leans on that rather than implementing operator-precedence climbing: inside any "(...)", the
-content is either a unary-operator-prefixed operand, a left-OP-right pair, or a redundant wrap
-around a single inner expression -- never an unparenthesized chain of several binary operators.
+This parser is scoped to the grammar this project's formulas use (both pt and ft forms), not a
+general-purpose LTL/PSL parser. FRET's own output is fully parenthesized, but formulas typed or
+edited by hand, or produced by the LLM, often drop the outer parentheses ("a -> (F b)"), so
+binary operators are parsed with the usual precedence (see the parser section below).
 
 Typed comparisons ("x > 10", "mode = 0", "y = mode") are parsed as one atomic `Comparison` node
 (matching how `typed_atoms.extract_typed_comparisons` already treats them elsewhere in this
@@ -64,9 +61,8 @@ _TOKEN_RE = re.compile(
 
 
 class LtlParseError(ValueError):
-    """The formula doesn't fit the grammar this parser handles -- see the module docstring for
-    exactly what that grammar is (this project's own FRET-derived pt/ft syntax, fully
-    parenthesized, not general LTL/PSL)."""
+    """The formula doesn't fit the grammar this parser handles -- this project's own
+    FRET-derived pt/ft syntax (see the module docstring), not general LTL/PSL."""
 
 
 # -- AST ---------------------------------------------------------------------------------------
@@ -144,28 +140,86 @@ def _tokenize(formula: str) -> list[_Token]:
 
 # -- parser --------------------------------------------------------------------------------------
 #
-# Every binary operation in this project's formulas is already fully parenthesized, so the only
-# ambiguity ever faced inside a "(...)" is: unary-prefixed operand, left-OP-right pair, or a
-# redundant single-expression wrap -- resolved by what the first token inside the parens is.
+# Precedence climbing, lowest-binding first: <->, -> (right-associative), xor, |, &, then the
+# binary temporal operators (U/S/R/V/W). Unary operators (!, X/F/G/Y/Z/O/H) bind tightest.
+# FRET's own output is fully parenthesized, so there this reduces to reading each "(...)";
+# precedence only matters for formulas written or edited by hand, or by the LLM, where a
+# top-level "a -> (F b)" without its outer parentheses is common. Redundant parentheses never
+# become a node of their own.
+
+_BINARY_LEVELS: tuple[tuple[frozenset[str], bool], ...] = (
+    (frozenset({"<->"}), False),
+    (frozenset({"->"}), True),
+    (frozenset({"xor"}), False),
+    (frozenset({"|"}), False),
+    (frozenset({"&"}), False),
+    (frozenset(_BINARY_TEMPORAL), False),
+)
+_KIND_TO_BINARY = {"amp": "&", "pipe": "|", "imp": "->", "iff": "<->"}
 
 
 def parse_ltl(formula: str) -> Node:
     tokens = _tokenize(formula)
     if not tokens:
         raise LtlParseError("empty formula")
-    node, pos = _parse_expr(tokens, 0)
+    node, pos = _parse_level(tokens, 0, 0)
     if pos != len(tokens):
         raise LtlParseError(f"unexpected trailing tokens: {[t.text for t in tokens[pos:]]}")
     return node
 
 
+def _binary_op_at(tokens: list[_Token], pos: int) -> str | None:
+    if pos >= len(tokens):
+        return None
+    tok = tokens[pos]
+    if tok.kind in _KIND_TO_BINARY:
+        return _KIND_TO_BINARY[tok.kind]
+    if tok.kind == "ident" and (tok.text == "xor" or tok.text in _BINARY_TEMPORAL):
+        return tok.text
+    return None
+
+
+def _parse_bounds(tokens: list[_Token], pos: int) -> tuple[tuple[int, int] | None, int]:
+    if pos < len(tokens) and tokens[pos].kind == "lbrack":
+        try:
+            lo = int(tokens[pos + 1].text)
+            pos = _expect(tokens, pos + 2, "comma")
+            hi = int(tokens[pos].text)
+        except (IndexError, ValueError) as exc:
+            raise LtlParseError(f"malformed bound at position {pos}") from exc
+        pos = _expect(tokens, pos + 1, "rbrack")
+        return (lo, hi), pos
+    return None, pos
+
+
+def _parse_level(tokens: list[_Token], pos: int, level: int) -> tuple[Node, int]:
+    if level == len(_BINARY_LEVELS):
+        return _parse_expr(tokens, pos)
+    ops, right_assoc = _BINARY_LEVELS[level]
+    left, pos = _parse_level(tokens, pos, level + 1)
+    while (op := _binary_op_at(tokens, pos)) in ops:
+        bounds, pos = _parse_bounds(tokens, pos + 1)
+        if right_assoc:
+            right, pos = _parse_level(tokens, pos, level)
+        else:
+            right, pos = _parse_level(tokens, pos, level + 1)
+        if bounds is not None:
+            op = f"{op}[{bounds[0]},{bounds[1]}]"
+        left = BinaryOp(op=op, left=left, right=right)
+        if right_assoc:
+            break
+    return left, pos
+
+
 def _parse_expr(tokens: list[_Token], pos: int) -> tuple[Node, int]:
+    """One unary-level operand: a parenthesized expression, a negation, a unary temporal
+    operator applied to an operand, a literal, an atom or a typed comparison."""
     if pos >= len(tokens):
         raise LtlParseError("unexpected end of formula")
     tok = tokens[pos]
 
     if tok.kind == "lparen":
-        node, pos = _parse_paren_body(tokens, pos + 1)
+        node, pos = _parse_level(tokens, pos + 1, 0)
         pos = _expect(tokens, pos, "rparen")
         return node, pos
 
@@ -187,15 +241,7 @@ def _parse_expr(tokens: list[_Token], pos: int) -> tuple[Node, int]:
 
 def _parse_unary_temporal(tokens: list[_Token], pos: int) -> tuple[Node, int]:
     op = tokens[pos].text
-    pos += 1
-    bounds = None
-    if pos < len(tokens) and tokens[pos].kind == "lbrack":
-        pos += 1
-        lo = int(tokens[pos].text)
-        pos = _expect(tokens, pos + 1, "comma")
-        hi = int(tokens[pos].text)
-        pos = _expect(tokens, pos + 1, "rbrack")
-        bounds = (lo, hi)
+    bounds, pos = _parse_bounds(tokens, pos + 1)
     operand, pos = _parse_expr(tokens, pos)
     return UnaryTemporal(op=op, operand=operand, bounds=bounds), pos
 
@@ -206,46 +252,11 @@ def _parse_atom_or_comparison(tokens: list[_Token], pos: int) -> tuple[Node, int
     op_kind_to_text = {"eq": "=", "ne": "!=", "le": "<=", "ge": ">=", "lt": "<", "gt": ">"}
     if pos < len(tokens) and tokens[pos].kind in op_kind_to_text:
         op = op_kind_to_text[tokens[pos].kind]
+        if pos + 1 >= len(tokens) or tokens[pos + 1].kind not in ("ident", "num"):
+            raise LtlParseError(f"expected a value after {op!r} at position {pos}")
         rhs = tokens[pos + 1].text
         return Comparison(op=op, variable=name, rhs=rhs), pos + 2
     return Atom(name=name), pos
-
-
-def _parse_paren_body(tokens: list[_Token], pos: int) -> tuple[Node, int]:
-    tok = tokens[pos]
-    if tok.kind == "not" or (tok.kind == "ident" and tok.text in _UNARY_TEMPORAL):
-        return _parse_expr(tokens, pos)
-
-    left, pos = _parse_expr(tokens, pos)
-    if pos < len(tokens) and tokens[pos].kind == "rparen":
-        return left, pos  # redundant "(expr)" wrap -- not a node of its own
-
-    op, pos = _parse_binary_operator(tokens, pos)
-    bounds = None
-    if pos < len(tokens) and tokens[pos].kind == "lbrack":
-        pos += 1
-        lo = int(tokens[pos].text)
-        pos = _expect(tokens, pos + 1, "comma")
-        hi = int(tokens[pos].text)
-        pos = _expect(tokens, pos + 1, "rbrack")
-        bounds = (lo, hi)
-    right, pos = _parse_expr(tokens, pos)
-    if bounds is not None:
-        # Bounded *binary* temporal operators (e.g. MLTL's "a U[0,5] b") aren't produced by this
-        # project's own formulas today, but the grammar allows for them rather than silently
-        # dropping the bound if one ever shows up.
-        return BinaryOp(op=f"{op}[{bounds[0]},{bounds[1]}]", left=left, right=right), pos
-    return BinaryOp(op=op, left=left, right=right), pos
-
-
-def _parse_binary_operator(tokens: list[_Token], pos: int) -> tuple[str, int]:
-    tok = tokens[pos]
-    kind_to_text = {"amp": "&", "pipe": "|", "imp": "->", "iff": "<->"}
-    if tok.kind in kind_to_text:
-        return kind_to_text[tok.kind], pos + 1
-    if tok.kind == "ident" and (tok.text == "xor" or tok.text in _BINARY_TEMPORAL):
-        return tok.text, pos + 1
-    raise LtlParseError(f"expected a binary operator, found {tok.text!r} at position {pos}")
 
 
 def _expect(tokens: list[_Token], pos: int, kind: str) -> int:

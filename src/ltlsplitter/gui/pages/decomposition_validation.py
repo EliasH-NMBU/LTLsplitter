@@ -19,6 +19,15 @@ _SETTINGS_ORG = "LTLsplitter"
 _SETTINGS_APP = "LTLsplitter"
 _API_KEY_SETTING = "anthropic/api_key"
 
+_DETAILS_SHOWN = 160
+
+
+def _short(details: str) -> str:
+    """First line of a tool's failure details, capped -- the full text (counterexamples, tool
+    output) overflowed the page; it still goes to the LLM in full on Retry."""
+    first = details.strip().splitlines()[0] if details.strip() else ""
+    return first if len(first) <= _DETAILS_SHOWN else first[:_DETAILS_SHOWN] + "…"
+
 
 class DecompositionValidationPage(WizardPage):
     title = "2. Decomposition Validation"
@@ -76,8 +85,8 @@ class DecompositionValidationPage(WizardPage):
         return None
 
     def _render_what_is_tested(self) -> None:
-        """Spells out, in the sub-formulas' own text, exactly what the two checks below compare
-        -- without this, a PASS/FAIL per tool gives no way to see what was actually tested."""
+        """Shows the original and each sub-formula once, then the checks below by name
+        ("r1.1 & r1.2 ≡ original"), so a PASS/FAIL per tool can be traced to what was tested."""
         req = self._selected_requirement()
         sub_formulas = self.state.active_sub_formulas()
         if req is None or not sub_formulas:
@@ -98,25 +107,18 @@ class DecompositionValidationPage(WizardPage):
             lines.append(f"  {sub.id}:  pt: {sub.pt_formula}")
             lines.append(f"  {' ' * len(sub.id)}  ft: {sub.ft_formula}")
 
-        # Every formula here is already self-parenthesized (FRET's own convention, e.g. "(G a)"),
-        # so these are written as-is rather than wrapped again -- unlike the formulas this
-        # project builds for feeding into an external tool's parser (where an extra, harmless
-        # defensive wrap doesn't matter), this text is for a human to read.
-        conjunction_ft = " & ".join(s.ft_formula for s in sub_formulas)
+        # The checks are written with names standing in for the formulas above -- spelling
+        # every formula out again (once per check) overflowed the page on real requirements.
         lines.append("")
-        lines.append("Equivalence check:")
-        lines.append(f"  {conjunction_ft}")
-        lines.append(f"  ≡  {req.ft_formula}  ?")
-
-        lines.append("")
-        lines.append("Non-degeneracy checks (each, alone, must NOT already be the whole original):")
+        lines.append(f"Soundness:  {' & '.join(s.id for s in sub_formulas)}  ≡  original ?")
+        lines.append("Semantic spread (each must be NO):")
         for sub in sub_formulas:
-            lines.append(f"  {sub.ft_formula}  ≡  {req.ft_formula}  ?   [{sub.id} -- must be NO]")
+            lines.append(f"  {sub.id}  ≡  original ?")
 
         self.what_is_tested_label.setText("\n".join(lines))
 
     @staticmethod
-    def _format_results(results: list[ToolCheckResult]) -> str:
+    def _format_results(results: list[ToolCheckResult], full_details: bool = False) -> str:
         """Builds one HTML line per tool, each colored by its *own* PASS/FAIL -- coloring the
         whole block by whether every tool agreed (the previous behavior) hid a passing tool's
         result in red whenever any other tool in the same block disagreed, e.g. nuXmv correctly
@@ -129,7 +131,8 @@ class DecompositionValidationPage(WizardPage):
             color = palette.success if r.passed else palette.danger
             text = f"{html.escape(r.tool)}: {verdict}"
             if r.details and not r.passed:
-                text += f" -- {html.escape(r.details)}"
+                details = r.details if full_details else _short(r.details)
+                text += f" -- {html.escape(details)}"
             lines.append(f'<span style="color: {color};">{text}</span>')
         return "<br>".join(lines)
 
@@ -202,9 +205,9 @@ class DecompositionValidationPage(WizardPage):
             QMessageBox.information(self, "Nothing to retry", "Validate a decomposition first.")
             return
 
-        feedback = self._format_results(self.state.validation.equivalence)
+        feedback = self._format_results(self.state.validation.equivalence, full_details=True)
         for sub_id, results in self.state.validation.nondegeneracy.items():
-            feedback += f"\n{sub_id}: " + self._format_results(results)
+            feedback += f"\n{sub_id}: " + self._format_results(results, full_details=True)
 
         count = len(self.state.sub_formulas) or 2
         api_key = self._settings.value(_API_KEY_SETTING, "")

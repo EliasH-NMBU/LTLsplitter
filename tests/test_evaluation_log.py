@@ -189,7 +189,7 @@ def test_evaluation_row_ast_columns_with_spot(monkeypatch):
 
 
 def test_unparseable_part_gives_na():
-    subs = [SubFormula("r1.1", "H p -> a", "G p -> a"), _SUBS[1]]
+    subs = [SubFormula("r1.1", "(H (p ->", "(G (p ->"), _SUBS[1]]
     row = evaluation_row("UC", _REQ, subs, _validation())
     assert row["decomp_ast_sizes_pt"] == "n/a 4"
     assert row["decomp_total_ast_size_pt"] == "n/a"

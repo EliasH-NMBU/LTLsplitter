@@ -113,3 +113,21 @@ def test_rejects_unrecognized_character():
 def test_rejects_trailing_garbage():
     with pytest.raises(LtlParseError):
         parse_ltl("(a & b) extra")
+
+
+def test_top_level_binary_operator_without_outer_parentheses():
+    # A real ft formula from a user session: FRET-style inside, but no outer "(...)".
+    bare = "parallelGuidanceRequested -> (F (checkIMUConnection -> ParallelGuidanceMode))"
+    assert parse_ltl(bare) == parse_ltl(f"({bare})")
+    assert (ast_size(parse_ltl(bare)), temporal_depth(parse_ltl(bare))) == (6, 1)
+
+
+def test_unparenthesized_operators_follow_precedence():
+    a, b, c, d, e = (Atom(x) for x in "abcde")
+    # & binds tighter than |, which binds tighter than ->; -> is right-associative
+    assert parse_ltl("a & b | c -> d -> e") == BinaryOp(
+        "->", BinaryOp("|", BinaryOp("&", a, b), c), BinaryOp("->", d, e)
+    )
+    # unary operators bind tighter than binary ones, including temporal U
+    assert parse_ltl("G a U b") == BinaryOp("U", UnaryTemporal("G", a), b)
+    assert parse_ltl("! a & b") == BinaryOp("&", Not(a), b)

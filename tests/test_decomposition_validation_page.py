@@ -89,10 +89,10 @@ def test_what_is_tested_shows_original_and_sub_formulas_and_what_each_check_comp
     assert "(G (a -> b))" in text  # original's ft formula
     assert "r1.1" in text and "(G a)" in text
     assert "r1.2" in text
-    # the equivalence check must show the conjunction being compared against the original
-    assert "(G a) & (G (a -> b))" in text
-    # the non-degeneracy check must show each sub-formula compared against the original, alone
-    assert "(G a)  ≡  (G (a -> b))" in text
+    # the checks are listed by name, not by re-printing every formula
+    assert "r1.1 & r1.2  ≡  original ?" in text
+    assert "r1.1  ≡  original ?" in text and "r1.2  ≡  original ?" in text
+    assert "(G a) & (G (a -> b))" not in text
 
 
 def test_on_show_with_no_prior_validation_shows_placeholder(qtbot):
@@ -137,3 +137,12 @@ def test_retry_calls_decompose_and_resets_validation(qtbot, monkeypatch):
     assert state.split_accepted is True
     assert state.validation is None
     assert "boom" in captured["feedback"]
+
+
+def test_failure_details_are_shortened_on_screen_but_not_for_retry():
+    from ltlsplitter.core.models import ToolCheckResult
+    long = "first line " + "x" * 300 + "\nsecond line"
+    results = [ToolCheckResult("nuXmv", False, details=long)]
+    shown = DecompositionValidationPage._format_results(results)
+    assert "second line" not in shown and "…" in shown
+    assert "second line" in DecompositionValidationPage._format_results(results, full_details=True)
