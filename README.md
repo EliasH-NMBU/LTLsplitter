@@ -1,6 +1,6 @@
 # LTLsplitter
 
-A GUI pipeline that imports a [NASA FRET](https://github.com/NASA-SW-VnV/fret) project export, uses an LLM to propose and perform a split of an LTL requirement into independent sub-properties, cross-validates that split with three different model checkers, checks realizability against the rest of the system with two independent tools, and exports the result to NASA's [Ogma](https://github.com/nasa/ogma) for ROS2 Copilot runtime-monitor generation.
+A GUI pipeline that imports a project export JSON (for example [NASA FRET](https://github.com/NASA-SW-VnV/fret)), uses an LLM to propose and perform a split of an LTL requirement into independent sub-properties, cross-validates that split with three different model checkers, checks realizability against the rest of the system with two independent tools, and exports the result to NASA's [Ogma](https://github.com/nasa/ogma) for ROS2 Copilot runtime-monitor generation.
 
 **Platform: Linux only.** See [docs/pipeline-design-research.md](docs/pipeline-design-research.md) for why (Ogma, Strix, Spot, SPIN, and Kind2 are Linux-native only).
 
