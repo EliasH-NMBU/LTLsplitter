@@ -117,6 +117,53 @@ _FORMALIZE_SYSTEM_PROMPT = (
 )
 
 
+# Split strength (page 1's slider): how eagerly the LLM splits. 0 adds nothing, so the prompts
+# are exactly the default ones. Negative = more skeptical (fewer, natural parts, or no split);
+# positive = more ambitious (more, simpler parts). The soundness / non-degeneracy rules in the
+# system prompts hold at every level -- only the preference between valid splits changes.
+SPLIT_STRENGTHS = {
+    -2: "Very skeptical",
+    -1: "Skeptical",
+    0: "Default",
+    1: "Ambitious",
+    2: "Very ambitious",
+}
+
+_SUGGEST_STRENGTH = {
+    -2: "Be very skeptical. Recommend a split only when the original is plainly a conjunction "
+        "of independent obligations a reader would already see as separate requirements, and "
+        "each part is clearly simpler. Don't recommend splits that only exist by applying "
+        "logical laws (distributing over disjunctive triggers, expanding biconditionals, "
+        "separating FRET's trigger cases). Suggest as few parts as possible.",
+    -1: "Lean skeptical. Recommend a split only when each part is a natural, independently "
+        "meaningful obligation and the largest part is clearly less complex than the original. "
+        "Prefer fewer parts.",
+    1: "Lean ambitious. Prefer splits into more parts when that makes the largest part "
+       "simpler, and count every sound, non-degenerate split you can find.",
+    2: "Be as ambitious as possible. Recommend the finest sound, non-degenerate split you can "
+       "find -- as many parts as possible, each as simple as possible -- applying logical laws "
+       "(distribution over disjunctive triggers and conjunctive consequents, biconditional "
+       "expansion, FRET's trigger cases) wherever they make a part smaller.",
+}
+
+_DECOMPOSE_STRENGTH = {
+    -2: "Be very conservative: keep the parts as close to the original's own structure as "
+        "possible, as few as allowed, and don't rewrite the formula with logical laws just to "
+        "split it further.",
+    -1: "Lean conservative: prefer fewer, natural parts that each read as a meaningful "
+        "obligation on their own.",
+    1: "Lean ambitious: prefer more parts, each simpler, as long as every rule above holds.",
+    2: "Be as ambitious as possible: split as finely as the rules above allow -- the most "
+       "parts, each as simple as possible -- applying logical laws wherever they make a part "
+       "smaller.",
+}
+
+
+def _with_strength(prompt: str, guidance: dict[int, str], strength: int) -> str:
+    text = guidance.get(max(-2, min(2, int(strength))))
+    return f"{prompt}\n\nSplit strength: {text}" if text else prompt
+
+
 class MissingAPIKeyError(RuntimeError):
     """No Anthropic API key is configured -- neither passed explicitly nor in the environment."""
 
@@ -131,10 +178,15 @@ def _client(api_key: str | None) -> anthropic.Anthropic:
     return anthropic.Anthropic(api_key=key)
 
 
-def suggest_split(pt_formula: str, ft_formula: str, api_key: str | None = None) -> SplitSuggestion:
-    """Asks the LLM whether this LTL formula should be decomposed, and into how many parts."""
+def suggest_split(
+    pt_formula: str, ft_formula: str, api_key: str | None = None, strength: int = 0,
+) -> SplitSuggestion:
+    """Asks the LLM whether this LTL formula should be decomposed, and into how many parts.
+    `strength` (-2..2, see SPLIT_STRENGTHS) shifts how eagerly it recommends a split."""
     client = _client(api_key)
-    prompt = f"Past-time form: {pt_formula}\nFuture-time form: {ft_formula}"
+    prompt = _with_strength(
+        f"Past-time form: {pt_formula}\nFuture-time form: {ft_formula}", _SUGGEST_STRENGTH, strength,
+    )
     response = client.messages.create(
         model=_MODEL,
         max_tokens=4096,
@@ -161,11 +213,13 @@ def decompose(
     count: int | None = None,
     api_key: str | None = None,
     feedback: str | None = None,
+    strength: int = 0,
 ) -> list[SubFormula]:
     """Asks the LLM to decompose the formula into `count` sub-formulas, or, when `count` is
     None, into however many sub-formulas the LLM itself judges appropriate (at least 2).
     `feedback`, when given, carries a prior validation failure's details back to the LLM to
-    correct on retry."""
+    correct on retry. `strength` (-2..2, see SPLIT_STRENGTHS) shifts the preference between
+    fewer natural parts and more, simpler ones."""
     client = _client(api_key)
     if count is None:
         prompt = (
@@ -178,6 +232,7 @@ def decompose(
             f"Past-time form: {pt_formula}\nFuture-time form: {ft_formula}\n"
             f"Split into exactly {count} sub-formula(s)."
         )
+    prompt = _with_strength(prompt, _DECOMPOSE_STRENGTH, strength)
     if feedback:
         prompt += f"\n\nA previous attempt failed validation: {feedback}\nTry again, fixing this."
 

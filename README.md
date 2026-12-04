@@ -10,7 +10,7 @@ It imports a [NASA FRET](https://github.com/NASA-SW-VnV/fret) export (or an `.sm
 
 | Page | What it does | Tools |
 |---|---|---|
-| **1. Import & Split** | Import a file, pick a requirement, let the LLM suggest and perform a split. Also edit requirements and variables, write new ones in natural language, and mark requirements as environment assumptions. | Anthropic API |
+| **1. Import & Split** | Import a file, pick a requirement, let the LLM suggest and perform a split. A **Split strength** slider (−2 skeptical … 0 default … +2 ambitious) sets how eagerly it splits. Also edit requirements and variables, write new ones in natural language, and mark requirements as environment assumptions. | Anthropic API |
 | **2. Decomposition Validation** | Checks that the parts together equal the original (*soundness*) and that no single part already does (*semantic spread*). A failure can be sent back to the LLM for another try. | nuXmv, Spot, SPIN |
 | **3. Realizability Check** | Checks that the whole system (every requirement, with splits replacing their originals) can be satisfied for any input. Assumptions constrain the environment instead of the system. | Strix, Kind2 |
 | **4. Ogma/Copilot Export** | Group variables by hand, **Auto Sort** places each requirement in the group that covers all its variables, then export each group as its own ROS 2 monitor package. | Ogma |
@@ -25,17 +25,17 @@ The screenshots show a run on [`tests/fixtures/UVAgricultureRobot/sRobotFRETfile
 - **Splits and edits** are saved to a **copy** of the imported file in the use case's data folder; the original is never modified. The first save asks for a name, and later saves go into the same copy.
 - **Sub-formulas** are stored as requirements with `parent_reqid` set to the original, FRET's own convention for child requirements.
 - **Evaluation data**: each **Validate Decomposition** on a split requirement appends a row to `data/<use case>/decomposition_evaluations.csv` with:
-  - the requirement and sub-requirement ids;
+  - the requirement and sub-requirement ids, and the split strength used;
   - the complexity scores below for the original and the parts;
   - each tool's soundness and semantic-spread result (PASS / FAIL / ERROR);
-  - how long it took: the whole validation, and each tool's soundness and semantic-spread checks, in seconds, plus which checks hit the 120 s timeout.
+  - how long it took: the whole validation, and each tool's soundness and semantic-spread checks, in seconds, plus the timeout used and which checks hit it. The timeout (default 120 s) is set on page 2 and is a hard limit per tool per check; **Stop** cancels a running validation.
 
 ### Complexity scores
 
 | Score | Meaning | Where |
 |---|---|---|
-| Operator score | operators + 0.5 × distinct variables, for pt and ft | Page 1, CSV |
-| AST size | nodes in the formula's syntax tree, for pt and ft | **AST Complexity Score** button on page 1, CSV |
+| Operator score | operators + 0.5 × distinct variables, for pt and ft | CSV |
+| AST size | nodes in the formula's syntax tree, for pt and ft | Page 1, CSV |
 | Temporal depth | deepest nesting of temporal operators, for pt and ft | same |
 | Spot size and class | Spot's node count and safety/guarantee/… class, ft only | same |
 

@@ -32,6 +32,7 @@ COLUMNS = (
     "requirement_id",
     "sub_requirement_count",
     "sub_requirement_ids",
+    "split_strength",
     "original_complexity_pt",
     "original_complexity_ft",
     "decomp_total_complexity_pt",
@@ -69,6 +70,7 @@ COLUMNS = (
     "semantic_spread_spot",
     "semantic_spread_spin",
     "evaluation_seconds",
+    "timeout_seconds",
     "soundness_seconds_nuxmv",
     "soundness_seconds_spot",
     "soundness_seconds_spin",
@@ -191,6 +193,7 @@ def evaluation_row(
     source_file: str = "",
     timestamp: datetime | None = None,
     variables: list[Variable] | None = None,
+    split_strength: int | None = None,
 ) -> dict:
     row = {
         "timestamp": (timestamp or datetime.now()).isoformat(timespec="seconds"),
@@ -198,6 +201,9 @@ def evaluation_row(
         "requirement_id": requirement.reqid.strip(),
         "sub_requirement_count": len(sub_formulas),
         "sub_requirement_ids": " ".join(s.id.strip() for s in sub_formulas),
+        # The page 1 slider setting this split was made with; "n/a" for a split saved in an
+        # earlier session (or hand-written), whose strength isn't known.
+        "split_strength": "n/a" if split_strength is None else split_strength,
         "all_checks_passed": validation.all_passed,
         "source_file": source_file,
     }
@@ -220,7 +226,10 @@ def _timing_columns(validation: DecompositionValidation) -> dict:
     semantic-spread checks summed over all parts. `timeouts` names every check that hit a
     tool's timeout (e.g. "soundness:nuXmv r1.2:SPIN"), so a run that gave up can be told
     from one that finished."""
-    row = {"evaluation_seconds": _seconds(validation.seconds)}
+    row = {
+        "evaluation_seconds": _seconds(validation.seconds),
+        "timeout_seconds": _seconds(validation.timeout_seconds),
+    }
     for tool in _TOOLS:
         sound = _tool_result(validation.equivalence, tool)
         row[f"soundness_seconds_{tool.lower()}"] = _seconds(sound.seconds if sound else None)

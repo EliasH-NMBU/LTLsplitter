@@ -161,6 +161,8 @@ class DecompositionValidation:
     nondegeneracy: dict[str, list[ToolCheckResult]] = field(default_factory=dict)
     seconds: float | None = None
     """Wall-clock time of the whole validation (every tool, soundness and semantic spread)."""
+    timeout_seconds: float | None = None
+    """The time limit each tool check had (one tool, one formula)."""
 
     @property
     def all_passed(self) -> bool:

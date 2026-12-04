@@ -53,6 +53,10 @@ class ProjectState:
     different algorithm (game synthesis vs. SMT/k-induction contract analysis), run side by
     side as a cross-check rather than one replacing the other."""
     generated_monitor_path: str = ""
+    split_strength: int = 0
+    """Page 1's split-strength slider (-2..2, llm_decompose.SPLIT_STRENGTHS); 0 = default prompts."""
+    split_strengths: dict[str, int] = field(default_factory=dict)
+    """The strength each requirement was last split with this session, for the evaluation log."""
 
     def decomposition_key(self) -> tuple | None:
         if self.fret_import is None or self.selected_requirement_id is None:

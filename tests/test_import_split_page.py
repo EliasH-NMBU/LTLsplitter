@@ -197,7 +197,7 @@ def test_accept_without_suggestion_shows_message(qtbot, monkeypatch):
 def test_suggest_split_populates_suggestion(qtbot, monkeypatch):
     monkeypatch.setattr(
         "ltlsplitter.gui.pages.import_split.suggest_split",
-        lambda pt, ft, api_key=None: SplitSuggestion(should_split=True, rationale="two obligations", suggested_count=2),
+        lambda pt, ft, api_key=None, strength=0: SplitSuggestion(should_split=True, rationale="two obligations", suggested_count=2),
     )
     state = _state_with_import()
     page = ImportSplitPage(state)
@@ -216,7 +216,7 @@ def test_suggest_split_populates_suggestion(qtbot, monkeypatch):
 def test_accept_decomposes_and_populates_sub_formulas(qtbot, monkeypatch):
     monkeypatch.setattr(
         "ltlsplitter.gui.pages.import_split.decompose",
-        lambda parent_id, pt, ft, count, api_key=None, feedback=None: [
+        lambda parent_id, pt, ft, count, api_key=None, feedback=None, strength=0: [
             SubFormula(id="r1.1", pt_formula="(H a)", ft_formula="(G a)"),
             SubFormula(id="r1.2", pt_formula="(H b)", ft_formula="(G b)"),
         ],
@@ -240,7 +240,7 @@ def test_accept_decomposes_and_populates_sub_formulas(qtbot, monkeypatch):
 def test_force_split_button_hidden_until_llm_recommends_against_splitting(qtbot, monkeypatch):
     monkeypatch.setattr(
         "ltlsplitter.gui.pages.import_split.suggest_split",
-        lambda pt, ft, api_key=None: SplitSuggestion(should_split=False, rationale="already atomic", suggested_count=1),
+        lambda pt, ft, api_key=None, strength=0: SplitSuggestion(should_split=False, rationale="already atomic", suggested_count=1),
     )
     state = _state_with_import()
     page = ImportSplitPage(state)
@@ -260,7 +260,7 @@ def test_force_split_button_hidden_until_llm_recommends_against_splitting(qtbot,
 def test_force_split_button_hidden_when_llm_recommends_splitting(qtbot, monkeypatch):
     monkeypatch.setattr(
         "ltlsplitter.gui.pages.import_split.suggest_split",
-        lambda pt, ft, api_key=None: SplitSuggestion(should_split=True, rationale="two obligations", suggested_count=2),
+        lambda pt, ft, api_key=None, strength=0: SplitSuggestion(should_split=True, rationale="two obligations", suggested_count=2),
     )
     state = _state_with_import()
     page = ImportSplitPage(state)
@@ -279,7 +279,7 @@ def test_force_split_button_hidden_when_llm_recommends_splitting(qtbot, monkeypa
 def test_force_split_requests_a_split_from_the_llm_even_though_none_was_recommended(qtbot, monkeypatch):
     captured = {}
 
-    def fake_decompose(parent_id, pt, ft, count, api_key=None, feedback=None):
+    def fake_decompose(parent_id, pt, ft, count, api_key=None, feedback=None, strength=0):
         captured["count"] = count
         return [
             SubFormula(id="r1.1", pt_formula="(H a)", ft_formula="(G a)"),
@@ -456,7 +456,7 @@ def test_accept_saves_split_as_new_file_nested_under_parent(qtbot, monkeypatch, 
 
     monkeypatch.setattr(
         "ltlsplitter.gui.pages.import_split.decompose",
-        lambda parent_id, pt, ft, count, api_key=None, feedback=None: [
+        lambda parent_id, pt, ft, count, api_key=None, feedback=None, strength=0: [
             SubFormula(id="r1.1", pt_formula="(H a)", ft_formula="(G a)"),
             SubFormula(id="r1.2", pt_formula="(H b)", ft_formula="(G b)"),
         ],
@@ -520,7 +520,7 @@ def test_second_split_in_same_session_reuses_the_first_export_without_prompting(
 
     monkeypatch.setattr(
         "ltlsplitter.gui.pages.import_split.decompose",
-        lambda parent_id, pt, ft, count, api_key=None, feedback=None: [
+        lambda parent_id, pt, ft, count, api_key=None, feedback=None, strength=0: [
             SubFormula(id=f"{parent_id}.1", pt_formula="(H x)", ft_formula="(G x)"),
             SubFormula(id=f"{parent_id}.2", pt_formula="(H y)", ft_formula="(G y)"),
         ],
@@ -615,7 +615,7 @@ def test_accept_skips_save_when_dialog_cancelled(qtbot, monkeypatch, tmp_path):
 
     monkeypatch.setattr(
         "ltlsplitter.gui.pages.import_split.decompose",
-        lambda parent_id, pt, ft, count, api_key=None, feedback=None: [
+        lambda parent_id, pt, ft, count, api_key=None, feedback=None, strength=0: [
             SubFormula(id="r1.1", pt_formula="(H a)", ft_formula="(G a)"),
         ],
     )
@@ -638,7 +638,7 @@ def test_llm_call_runs_off_the_gui_thread_and_locks_split_controls(qtbot, monkey
 
     release = threading.Event()
 
-    def slow_suggest(pt, ft, api_key=None):
+    def slow_suggest(pt, ft, api_key=None, strength=0):
         release.wait(5)
         return SplitSuggestion(should_split=True, rationale="two obligations", suggested_count=2)
 
@@ -733,7 +733,7 @@ def test_editing_in_single_view_keeps_the_hidden_formula(qtbot):
 
 
 def test_search_flags_only_requirements_the_llm_recommends_splitting(qtbot, monkeypatch):
-    def fake_suggest_split(pt, ft, api_key=None):
+    def fake_suggest_split(pt, ft, api_key=None, strength=0):
         return SplitSuggestion(should_split=(pt == "(H a)"), rationale="x", suggested_count=2)
 
     monkeypatch.setattr("ltlsplitter.gui.pages.import_split.suggest_split", fake_suggest_split)
@@ -754,7 +754,7 @@ def test_search_flags_only_requirements_the_llm_recommends_splitting(qtbot, monk
 
 
 def test_accepting_a_split_clears_its_highlight(qtbot, monkeypatch):
-    def fake_decompose(parent_id, pt, ft, count, api_key=None, feedback=None):
+    def fake_decompose(parent_id, pt, ft, count, api_key=None, feedback=None, strength=0):
         return [
             SubFormula(id="r1.1", pt_formula="(H a)", ft_formula="(G a)"),
             SubFormula(id="r1.2", pt_formula="(H b)", ft_formula="(G b)"),
@@ -794,7 +794,7 @@ def test_rejecting_a_split_clears_its_highlight(qtbot):
 def test_search_stops_and_reports_missing_api_key(qtbot, monkeypatch):
     from ltlsplitter.core.llm_decompose import MissingAPIKeyError
 
-    def raise_missing_key(pt, ft, api_key=None):
+    def raise_missing_key(pt, ft, api_key=None, strength=0):
         raise MissingAPIKeyError("no key")
 
     monkeypatch.setattr("ltlsplitter.gui.pages.import_split.suggest_split", raise_missing_key)
@@ -831,7 +831,7 @@ def test_search_reports_a_summary_even_when_nothing_is_recommended(qtbot, monkey
     indistinguishable from a search that never ran."""
     asked = []
 
-    def fake_suggest_split(pt, ft, api_key=None):
+    def fake_suggest_split(pt, ft, api_key=None, strength=0):
         asked.append(pt)
         return SplitSuggestion(should_split=False, rationale="single obligation", suggested_count=1,
                                refactoring_opportunity="lazy_requirement")
@@ -860,7 +860,7 @@ def test_search_reports_a_summary_even_when_nothing_is_recommended(qtbot, monkey
 def test_selecting_a_searched_requirement_shows_the_search_verdict(qtbot, monkeypatch):
     monkeypatch.setattr(
         "ltlsplitter.gui.pages.import_split.suggest_split",
-        lambda pt, ft, api_key=None: SplitSuggestion(should_split=False, rationale=f"why {pt}", suggested_count=1),
+        lambda pt, ft, api_key=None, strength=0: SplitSuggestion(should_split=False, rationale=f"why {pt}", suggested_count=1),
     )
     monkeypatch.setattr(QMessageBox, "information", lambda *a, **kw: None)
     state = _state_with_two_requirements()
@@ -892,38 +892,76 @@ def test_search_with_only_unformalized_requirements_says_so(qtbot, monkeypatch):
     assert page._llm_thread is None
 
 
-# -- AST complexity button -------------------------------------------------------------------
+# -- AST complexity display, split strength, decision buttons ---------------------------------
 
 
-def test_ast_complexity_button_shows_original_and_parts(qtbot, monkeypatch):
+def _isolated_settings(monkeypatch, tmp_path):
+    """Keeps the slider's saved value out of the real user settings."""
+    from PySide6.QtCore import QSettings
+    QSettings.setPath(QSettings.Format.NativeFormat, QSettings.Scope.UserScope, str(tmp_path))
+    QSettings("LTLsplitter", "LTLsplitter").remove("split/strength")
+
+
+def test_complexity_label_shows_the_ast_metrics(qtbot, monkeypatch):
     from ltlsplitter.core import ast_complexity as ac
     from ltlsplitter.core.spot_complexity import SpotComplexity
 
     monkeypatch.setattr(ac, "spot_complexity", lambda ft, _v: SpotComplexity(4, "safety"))
+    page = ImportSplitPage(_state_with_import())
+    qtbot.addWidget(page)
+    page.on_show()
+    _select(page, "r1")
+
+    assert page.complexity_label.text() == (
+        "Complexity (AST): pt size 4, depth 1 | ft size 4, depth 1 | Spot size 4, safety"
+    )
+    assert not hasattr(page, "ast_complexity_button")
+
+
+def test_split_strength_slider_defaults_to_zero_and_reaches_the_llm(qtbot, monkeypatch, tmp_path):
+    _isolated_settings(monkeypatch, tmp_path)
+    seen = []
+    monkeypatch.setattr(
+        "ltlsplitter.gui.pages.import_split.suggest_split",
+        lambda pt, ft, api_key=None, strength=0: seen.append(strength)
+        or SplitSuggestion(should_split=True, rationale="x", suggested_count=2),
+    )
     state = _state_with_import()
     page = ImportSplitPage(state)
     qtbot.addWidget(page)
     page.on_show()
     _select(page, "r1")
-    assert page.ast_complexity_label.text() == ""
+    assert page.strength_slider.value() == 0 and state.split_strength == 0
+    assert page.strength_value_label.text() == "0 Default"
 
-    page.ast_complexity_button.click()
-    assert page.ast_complexity_label.text() == (
-        "AST (r1): pt size 4, depth 1 | ft size 4, depth 1 | Spot size 4, safety"
+    page.strength_slider.setValue(2)
+    assert state.split_strength == 2
+    assert page.strength_value_label.text() == "+2 Very ambitious"
+    page._on_suggest_clicked()
+    _wait_for_llm(qtbot, page)
+    assert seen == [2]
+
+
+def test_accept_and_reject_only_appear_after_a_suggestion_and_vanish_once_used(qtbot, monkeypatch):
+    monkeypatch.setattr(
+        "ltlsplitter.gui.pages.import_split.suggest_split",
+        lambda pt, ft, api_key=None, strength=0: SplitSuggestion(should_split=True, rationale="x", suggested_count=2),
     )
-
-    state.split_accepted = True
-    state.sub_formulas = [SubFormula("r1.1", "(H a)", "(G a)"), SubFormula("r1.2", "(H b)", "(G b)")]
-    page.ast_complexity_button.click()
-    lines = page.ast_complexity_label.text().splitlines()
-    assert len(lines) == 3
-    assert lines[1] == "  r1.1: pt size 2, depth 1 | ft size 2, depth 1 | Spot size 4, safety"
-
-
-def test_ast_complexity_button_without_selection_shows_message(qtbot, monkeypatch):
-    shown = []
-    monkeypatch.setattr(QMessageBox, "information", lambda *a, **kw: shown.append(a))
-    page = ImportSplitPage(ProjectState())
+    state = _state_with_import()
+    page = ImportSplitPage(state)
     qtbot.addWidget(page)
-    page.ast_complexity_button.click()
-    assert shown and page.ast_complexity_label.text() == ""
+    page.show()
+    page.on_show()
+    _select(page, "r1")
+    assert not page.accept_button.isVisible() and not page.reject_button.isVisible()
+
+    page._on_suggest_clicked()
+    _wait_for_llm(qtbot, page)
+    assert page.accept_button.isVisible() and page.reject_button.isVisible()
+
+    page.reject_button.click()
+    assert not page.accept_button.isVisible() and not page.reject_button.isVisible()
+
+    page._on_suggest_clicked()  # a new suggestion brings them back
+    _wait_for_llm(qtbot, page)
+    assert page.accept_button.isVisible()

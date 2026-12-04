@@ -5,6 +5,7 @@ from pathlib import Path
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
+    QSlider,
     QAbstractItemView,
     QButtonGroup,
     QDialog,
@@ -25,7 +26,6 @@ from PySide6.QtWidgets import (
 )
 
 from ltlsplitter.core.ast_complexity import ast_complexity, describe as describe_ast
-from ltlsplitter.core.complexity import formula_complexity
 from ltlsplitter.core.data_location import DATA_ROOT_SETTING, default_data_root
 from ltlsplitter.core.evaluation_log import ensure_use_case_folder
 from ltlsplitter.core.fret_import import (
@@ -34,7 +34,7 @@ from ltlsplitter.core.fret_import import (
     referenced_variable_names,
     save_session,
 )
-from ltlsplitter.core.llm_decompose import MissingAPIKeyError, decompose, suggest_split
+from ltlsplitter.core.llm_decompose import SPLIT_STRENGTHS, MissingAPIKeyError, decompose, suggest_split
 from ltlsplitter.core.models import FretImport, FretRequirement, SubFormula, Variable
 from ltlsplitter.core.project_state import ProjectState
 from ltlsplitter.core.reference_check import find_undeclared_references
@@ -49,6 +49,7 @@ _SETTINGS_APP = "LTLsplitter"
 _API_KEY_SETTING = "anthropic/api_key"
 _EXPORTS_DIR_NAME = "ltlsplitter_exports"
 _FORMULA_VIEW_SETTING = "split/formula_view"
+_SPLIT_STRENGTH_SETTING = "split/strength"
 
 # Which LTL flavour the split page shows: FRET gives every requirement both a past-time and a
 # future-time formula, and showing both side by side makes long formulas hard to read.
@@ -247,20 +248,41 @@ class ImportSplitPage(WizardPage):
 
         self.complexity_label = QLabel()
         self.complexity_label.setWordWrap(True)
-        self.complexity_label.setToolTip("Complexity = number of operators + 0.5 x number of distinct variables.")
+        self.complexity_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.complexity_label.setToolTip(
+            "AST size (nodes in the syntax tree) and temporal depth (deepest nesting of temporal "
+            "operators), for the pt and ft forms, plus Spot's size and Manna-Pnueli class (ft only)."
+        )
         right.addWidget(self.complexity_label)
 
-        self.ast_complexity_button = compact(QPushButton("AST Complexity Score"))
-        self.ast_complexity_button.setToolTip(
-            "AST size and temporal depth from this project's LTL parser (pt and ft), plus Spot's "
-            "AST size and Manna-Pnueli hierarchy class (ft only). Covers the sub-formulas too once split."
+        strength_row = QHBoxLayout()
+        strength_row.addWidget(QLabel("Split strength:"))
+        self.strength_slider = QSlider(Qt.Orientation.Horizontal)
+        self.strength_slider.setRange(min(SPLIT_STRENGTHS), max(SPLIT_STRENGTHS))
+        self.strength_slider.setSingleStep(1)
+        self.strength_slider.setPageStep(1)
+        self.strength_slider.setTickPosition(QSlider.TickPosition.TicksBelow)
+        self.strength_slider.setTickInterval(1)
+        self.strength_slider.setMaximumWidth(220)
+        self.strength_slider.setToolTip(
+            "How eagerly the LLM splits, for Suggest Split, LTLsplit search, Accept/Force Split and "
+            "page 2's retry. 0 is the default behaviour. Left: more skeptical -- fewer, natural parts, "
+            "or no split. Right: more ambitious -- more parts, each simpler. Soundness is required "
+            "at every setting."
         )
-        self.ast_complexity_button.clicked.connect(self._on_ast_complexity_clicked)
-        right.addWidget(self.ast_complexity_button)
-        self.ast_complexity_label = QLabel()
-        self.ast_complexity_label.setWordWrap(True)
-        self.ast_complexity_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        right.addWidget(self.ast_complexity_label)
+        self.strength_value_label = QLabel()
+        strength_row.addWidget(self.strength_slider)
+        strength_row.addWidget(self.strength_value_label)
+        strength_row.addStretch()
+        right.addLayout(strength_row)
+        try:
+            saved_strength = int(self._settings.value(_SPLIT_STRENGTH_SETTING, 0))
+        except (TypeError, ValueError):
+            saved_strength = 0
+        self.state.split_strength = max(min(SPLIT_STRENGTHS), min(max(SPLIT_STRENGTHS), saved_strength))
+        self.strength_slider.setValue(self.state.split_strength)
+        self._update_strength_label()
+        self.strength_slider.valueChanged.connect(self._on_strength_changed)
 
         self.suggest_button = compact(QPushButton("Suggest Split (LLM)"))
         self.suggest_button.clicked.connect(self._on_suggest_clicked)
@@ -278,6 +300,9 @@ class ImportSplitPage(WizardPage):
         self.force_split_button = compact(QPushButton("Force Split"))
         self.force_split_button.clicked.connect(self._on_force_split_clicked)
         self.force_split_button.setVisible(False)
+        # Only shown once a suggestion exists, and hidden again once one of them is used.
+        self.accept_button.setVisible(False)
+        self.reject_button.setVisible(False)
         decision_row.addWidget(self.accept_button)
         decision_row.addWidget(self.reject_button)
         decision_row.addWidget(self.force_split_button)
@@ -361,7 +386,7 @@ class ImportSplitPage(WizardPage):
         self.state.split_accepted = False
         self.state.sub_formulas = []
         self.state.validations.clear()  # a different file: its variables may differ too
-        self.force_split_button.setVisible(False)
+        self._hide_decision_buttons()
         self.save_status_label.clear()
         self.search_status_label.clear()
         self.import_label.setText(f"{fret_import.project}: {len(fret_import.requirements)} requirement(s)")
@@ -509,7 +534,7 @@ class ImportSplitPage(WizardPage):
             self.state.sub_formulas = []
             self.state.validation = None
             self.suggestion_label.clear()
-            self.force_split_button.setVisible(False)
+            self._hide_decision_buttons()
 
         self._refresh_requirement_tree()
 
@@ -521,7 +546,7 @@ class ImportSplitPage(WizardPage):
         self.state.split_accepted = False
         self.state.sub_formulas = []
         self.suggestion_label.clear()
-        self.force_split_button.setVisible(False)
+        self._hide_decision_buttons()
         searched = self.state.search_results.get(self.state.selected_requirement_id)
         if searched is not None:
             self._show_suggestion(searched, source="LTLsplit search")
@@ -535,13 +560,11 @@ class ImportSplitPage(WizardPage):
             self.formula_label.setText("(select a requirement)")
             self.variables_label.clear()
             self.complexity_label.clear()
-            self.ast_complexity_label.clear()
             self._refresh_sub_formula_list()
             return
         self.formula_label.setText(self._format_formulas(req.pt_formula, req.ft_formula, multiline=True))
         self.variables_label.setText(", ".join(req.variable_names) or "(none referenced)")
-        self.complexity_label.setText("Complexity: " + self._complexity_text(req.pt_formula, req.ft_formula))
-        self.ast_complexity_label.clear()
+        self.complexity_label.setText("Complexity (AST): " + self._complexity_text(req.pt_formula, req.ft_formula))
         self._refresh_sub_formula_list()
 
     def _declared_names(self) -> set[str] | None:
@@ -549,52 +572,51 @@ class ImportSplitPage(WizardPage):
             return None
         return {v.name for v in self.state.fret_import.variables}
 
-    def _complexity_text(self, pt: str, ft: str) -> str:
-        """e.g. "pt 12.5 (11 operators, 3 variables) | ft 12.5 (...)" -- only the forms that
-        exist, since an .smv import fills just one of pt/ft."""
-        declared = self._declared_names()
-        parts = []
-        for label, formula in (("pt", pt), ("ft", ft)):
-            if formula:
-                c = formula_complexity(formula, declared)
-                parts.append(f"{label} {c.score:g} ({c.operators} operators, {c.variables} variables)")
-        return " | ".join(parts) or "(no formula)"
+    def _variables(self) -> list[Variable]:
+        return self.state.fret_import.variables if self.state.fret_import else []
 
-    def _on_ast_complexity_clicked(self) -> None:
-        req = self._selected_requirement()
-        if req is None:
-            QMessageBox.information(self, "No requirement selected", "Import a FRET file and select a requirement first.")
-            return
-        variables = self.state.fret_import.variables if self.state.fret_import else []
-        lines = [f"AST ({req.reqid}): " + describe_ast(ast_complexity(req.pt_formula, req.ft_formula, variables))]
-        sub_formulas = self.state.active_sub_formulas()
-        if len(sub_formulas) >= 2:
-            for sub in sub_formulas:
-                lines.append(f"  {sub.id}: " + describe_ast(ast_complexity(sub.pt_formula, sub.ft_formula, variables)))
-        self.ast_complexity_label.setText("\n".join(lines))
+    def _complexity_text(self, pt: str, ft: str) -> str:
+        """e.g. "pt size 7, depth 1 | ft size 7, depth 1 | Spot size 7, safety"."""
+        if not (pt or ft):
+            return "(no formula)"
+        return describe_ast(ast_complexity(pt, ft, self._variables()))
 
     def _refresh_decomposition_complexity(self, req, sub_formulas) -> None:
-        """Compares the original's complexity with the parts' -- the largest part is what a
+        """Compares the original's AST size with the parts' -- the largest part is what a
         split actually buys (each monitor/check gets smaller), the sum shows the overhead."""
         if req is None or len(sub_formulas) < 2:
             self.decomposition_complexity_label.clear()
             return
-        declared = self._declared_names()
+        original = ast_complexity(req.pt_formula, req.ft_formula, self._variables())
+        parts = [ast_complexity(s.pt_formula, s.ft_formula, self._variables()) for s in sub_formulas]
         lines = []
-        for label, original, parts in (
-            ("pt", req.pt_formula, [s.pt_formula for s in sub_formulas]),
-            ("ft", req.ft_formula, [s.ft_formula for s in sub_formulas]),
-        ):
-            if not original or not all(parts):
+        for form in ("pt", "ft"):
+            before = getattr(original, f"ast_size_{form}")
+            sizes = [getattr(p, f"ast_size_{form}") for p in parts]
+            if before is None or any(x is None for x in sizes):
                 continue
-            scores = [formula_complexity(f, declared).score for f in parts]
             lines.append(
-                f"{label}: original {formula_complexity(original, declared).score:g} -> parts "
-                f"{', '.join(f'{x:g}' for x in scores)} (max {max(scores):g}, sum {sum(scores):g})"
+                f"{form}: original {before} -> parts {', '.join(map(str, sizes))} "
+                f"(max {max(sizes)}, sum {sum(sizes)})"
             )
         self.decomposition_complexity_label.setText(
-            "Decomposition complexity -- " + "; ".join(lines) if lines else ""
+            "Decomposition AST size -- " + "; ".join(lines) if lines else ""
         )
+
+    # -- split strength ------------------------------------------------------------------
+
+    def _update_strength_label(self) -> None:
+        value = self.strength_slider.value()
+        self.strength_value_label.setText(f"{value:+d} {SPLIT_STRENGTHS[value]}" if value else "0 Default")
+
+    def _on_strength_changed(self, value: int) -> None:
+        self.state.split_strength = value
+        self._settings.setValue(_SPLIT_STRENGTH_SETTING, value)
+        self._update_strength_label()
+
+    def _hide_decision_buttons(self) -> None:
+        for button in (self.accept_button, self.reject_button, self.force_split_button):
+            button.setVisible(False)
 
     # -- ptLTL / ftLTL view -------------------------------------------------------------
 
@@ -637,9 +659,10 @@ class ImportSplitPage(WizardPage):
             QMessageBox.information(self, "No requirement selected", "Import a FRET file and select a requirement first.")
             return
         api_key = self.api_key_edit.text().strip()
+        strength = self.state.split_strength
         self.suggestion_label.setText("Asking the LLM for a split suggestion…")
         self._run_llm(
-            lambda: suggest_split(req.pt_formula, req.ft_formula, api_key=api_key),
+            lambda: suggest_split(req.pt_formula, req.ft_formula, api_key=api_key, strength=strength),
             lambda suggestion, exc: self._on_suggestion_ready(req, suggestion, exc),
         )
 
@@ -681,6 +704,12 @@ class ImportSplitPage(WizardPage):
         self.suggestion_label.setText(
             f"{prefix}{verdict}{opportunity_text} (suggested {suggestion.suggested_count} part(s)): {suggestion.rationale}"
         )
+        self._show_decision_buttons(suggestion)
+
+    def _show_decision_buttons(self, suggestion) -> None:
+        """Accept/Reject for a recommended split, Force Split when none was recommended."""
+        self.accept_button.setVisible(suggestion.should_split)
+        self.reject_button.setVisible(suggestion.should_split)
         self.force_split_button.setVisible(not suggestion.should_split)
 
     # -- "LTLsplit search": asks the LLM about every requirement, one at a time -------------
@@ -728,11 +757,12 @@ class ImportSplitPage(WizardPage):
             self._report_search_summary()
             return
         req = self._search_queue.pop(0)
+        strength = self.state.split_strength
         done = self._search_total - len(self._search_queue)
         self.search_button.setText(f"Searching… ({done}/{self._search_total})")
         self._llm_thread = run_in_background(
             self,
-            lambda: suggest_split(req.pt_formula, req.ft_formula, api_key=api_key),
+            lambda: suggest_split(req.pt_formula, req.ft_formula, api_key=api_key, strength=strength),
             lambda suggestion, exc: self._on_search_result_ready(req, suggestion, exc, api_key),
         )
 
@@ -798,13 +828,16 @@ class ImportSplitPage(WizardPage):
             QMessageBox.information(self, "No requirement selected", "Import a FRET file and select a requirement first.")
             return
         api_key = self.api_key_edit.text().strip()
+        strength = self.state.split_strength
         self._run_llm(
-            lambda: decompose(req.reqid, req.pt_formula, req.ft_formula, count, api_key=api_key),
-            lambda sub_formulas, exc: self._on_decomposition_ready(req, sub_formulas, exc),
+            lambda: decompose(req.reqid, req.pt_formula, req.ft_formula, count, api_key=api_key, strength=strength),
+            lambda sub_formulas, exc: self._on_decomposition_ready(req, sub_formulas, exc, strength),
         )
 
-    def _on_decomposition_ready(self, req, sub_formulas, exc) -> None:
+    def _on_decomposition_ready(self, req, sub_formulas, exc, strength: int = 0) -> None:
         if exc is not None:
+            if self.state.selected_requirement_id == req.reqid and self.state.split_suggestion is not None:
+                self._show_decision_buttons(self.state.split_suggestion)  # let the user try again
             if isinstance(exc, MissingAPIKeyError):
                 QMessageBox.information(self, "API key needed", str(exc))
             else:  # surface any Anthropic API/network failure
@@ -814,6 +847,7 @@ class ImportSplitPage(WizardPage):
             return  # selection changed meanwhile -- stale answer
         self.state.split_accepted = True
         self.state.sub_formulas = sub_formulas
+        self.state.split_strengths[req.reqid] = strength
         self.state.recommended_split_reqids.discard(req.reqid)  # decision made -- stop flagging it
         self._refresh_sub_formula_list()
         self._save_split(req, sub_formulas)
@@ -1007,7 +1041,7 @@ class ImportSplitPage(WizardPage):
             self.state.split_suggestion = None
             self.state.validation = None
             self.suggestion_label.clear()
-            self.force_split_button.setVisible(False)
+            self._hide_decision_buttons()
         if self._save_session() is None:
             self._refresh_formula_display()
 
@@ -1083,12 +1117,15 @@ class ImportSplitPage(WizardPage):
         if suggestion is None:
             QMessageBox.information(self, "No suggestion yet", "Click 'Suggest Split' first.")
             return
+        self._hide_decision_buttons()
         self._decompose_and_populate(suggestion.suggested_count)
 
     def _on_force_split_clicked(self) -> None:
+        self._hide_decision_buttons()
         self._decompose_and_populate(None)
 
     def _on_reject_clicked(self) -> None:
+        self._hide_decision_buttons()
         req = self._selected_requirement()
         self.state.split_accepted = False
         self.state.sub_formulas = []

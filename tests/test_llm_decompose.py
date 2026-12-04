@@ -171,3 +171,26 @@ def test_suggest_prompt_uses_the_evaluation_criterion_not_a_conservative_judgeme
     assert "first-step case" in system  # FRET when/if patterns are named as a real split
     assert "edge-detection" not in system  # no longer listed as lazy
     assert call["output_config"]["effort"] != "low"
+
+
+def test_split_strength_zero_leaves_the_prompts_unchanged_and_other_levels_add_guidance(monkeypatch):
+    from ltlsplitter.core.llm_decompose import suggest_split
+
+    client = _patch_client(monkeypatch, {
+        "should_split": True, "rationale": "x", "refactoring_opportunity": "none", "suggested_count": 2,
+        "sub_formulas": [{"pt_formula": "(H a)", "ft_formula": "(G a)"}, {"pt_formula": "(H b)", "ft_formula": "(G b)"}],
+    })
+    suggest_split("(H (a & b))", "(G (a & b))", api_key="sk-test")
+    suggest_split("(H (a & b))", "(G (a & b))", api_key="sk-test", strength=0)
+    suggest_split("(H (a & b))", "(G (a & b))", api_key="sk-test", strength=2)
+    suggest_split("(H (a & b))", "(G (a & b))", api_key="sk-test", strength=-2)
+    decompose("r1", "(H (a & b))", "(G (a & b))", count=None, api_key="sk-test")
+    decompose("r1", "(H (a & b))", "(G (a & b))", count=None, api_key="sk-test", strength=1)
+
+    prompts = [c["messages"][0]["content"] for c in client.messages.calls]
+    assert prompts[0] == prompts[1] == "Past-time form: (H (a & b))\nFuture-time form: (G (a & b))"
+    assert "Split strength: Be as ambitious as possible" in prompts[2]
+    assert "Split strength: Be very skeptical" in prompts[3]
+    assert "Split strength" not in prompts[4]
+    assert "Split strength: Lean ambitious" in prompts[5]
+    assert len({c["system"] for c in client.messages.calls[:4]}) == 1  # system prompt never changes

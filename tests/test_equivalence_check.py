@@ -1,5 +1,7 @@
 import subprocess
 
+import pytest
+
 from .conftest import requires_kind2, requires_nuxmv, requires_spin, requires_spot
 
 from ltlsplitter.core.equivalence_check import (
@@ -122,7 +124,7 @@ def test_nuxmv_timeout_is_an_error_not_an_uncaught_crash(monkeypatch):
     # nuXmv's -- confirmed by hand against a real formula shape that makes `spin -f` itself
     # (translating the formula, before any model-checking) hang for minutes. Mocked here rather
     # than waiting out a real 120s timeout.
-    monkeypatch.setattr("ltlsplitter.core.equivalence_check.subprocess.run", _raise_timeout)
+    monkeypatch.setattr("ltlsplitter.core.equivalence_check._run", _raise_timeout)
     result = _check_tautology_nuxmv("(G x) <-> (F x)", _XY)
     assert result.status == "error"
     assert "timed out" in result.details.lower()
@@ -130,7 +132,7 @@ def test_nuxmv_timeout_is_an_error_not_an_uncaught_crash(monkeypatch):
 
 @requires_spot
 def test_spot_timeout_is_an_error_not_an_uncaught_crash(monkeypatch):
-    monkeypatch.setattr("ltlsplitter.core.equivalence_check.subprocess.run", _raise_timeout)
+    monkeypatch.setattr("ltlsplitter.core.equivalence_check._run", _raise_timeout)
     result = _check_tautology_spot("(G x) <-> (F x)", _XY)
     assert result.status == "error"
     assert "timed out" in result.details.lower()
@@ -141,7 +143,7 @@ def test_spin_timeout_during_spin_f_is_an_error_not_an_uncaught_crash(monkeypatc
     # This is the real case: `spin -f` (the never-claim translation step, before any model or
     # pan subprocess is even built) is what hung for minutes on the real formula this was found
     # with -- confirmed by hand, not a synthetic worry.
-    monkeypatch.setattr("ltlsplitter.core.equivalence_check.subprocess.run", _raise_timeout)
+    monkeypatch.setattr("ltlsplitter.core.equivalence_check._run", _raise_timeout)
     result = _check_tautology_spin("(G x) <-> (F x)", _XY)
     assert result.status == "error"
     assert "timed out" in result.details.lower()
@@ -436,3 +438,72 @@ def test_validate_decomposition_times_each_tool_and_the_whole_run(monkeypatch):
     assert all(r.seconds is not None for r in v.equivalence)
     assert [r.timed_out for r in v.equivalence] == [True, False, False]
     assert all(r.seconds is not None for rs in v.nondegeneracy.values() for r in rs)
+
+
+def test_budget_kills_the_whole_process_group_even_when_a_grandchild_holds_the_pipe():
+    """The hang this replaces: run(timeout=) killed only `sh`, then waited forever for the
+    pipe a backgrounded grandchild still held open."""
+    import time as _time
+    from ltlsplitter.core import equivalence_check as ec
+
+    token = ec._budget.set(ec._Budget.start(0.5))
+    start = _time.monotonic()
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            ec._run(["sh", "-c", "sleep 30 & sleep 30"])
+    finally:
+        ec._budget.reset(token)
+    assert _time.monotonic() - start < 5
+
+
+def test_budget_is_shared_by_every_process_of_one_check():
+    import time as _time
+    from ltlsplitter.core import equivalence_check as ec
+
+    token = ec._budget.set(ec._Budget.start(1.0))
+    start = _time.monotonic()
+    try:
+        ec._run(["sleep", "0.6"])
+        with pytest.raises(subprocess.TimeoutExpired):
+            ec._run(["sleep", "0.6"])  # would fit on its own, not in what's left
+    finally:
+        ec._budget.reset(token)
+    assert _time.monotonic() - start < 3
+
+
+def test_cancel_stops_a_running_tool_and_the_validation():
+    import threading
+    import time as _time
+    from ltlsplitter.core import equivalence_check as ec
+
+    cancel = threading.Event()
+    threading.Timer(0.3, cancel.set).start()
+    token = ec._budget.set(ec._Budget.start(60, cancel))
+    start = _time.monotonic()
+    try:
+        with pytest.raises(ec.ValidationCancelled):
+            ec._run(["sleep", "30"])
+    finally:
+        ec._budget.reset(token)
+    assert _time.monotonic() - start < 5
+
+    with pytest.raises(ec.ValidationCancelled):
+        ec.validate_decomposition("(H a)", "(G a)", [], [], cancel=cancel)
+
+
+def test_validate_decomposition_hands_the_timeout_to_every_tool_check(monkeypatch):
+    from ltlsplitter.core import equivalence_check as ec
+    from ltlsplitter.core.models import SubFormula
+
+    seen = []
+
+    def fake(f, v):
+        seen.append(ec._budget.get().seconds)
+        return ec._TautologyCheck("not_tautology", "")
+
+    for name in ("_check_tautology_nuxmv", "_check_tautology_spot", "_check_tautology_spin"):
+        monkeypatch.setattr(ec, name, fake)
+    subs = [SubFormula("r1.1", "(H a)", "(G a)"), SubFormula("r1.2", "(H b)", "(G b)")]
+    v = ec.validate_decomposition("(H (a & b))", "(G (a & b))", subs, [], timeout_seconds=7)
+
+    assert seen == [7] * 9 and v.timeout_seconds == 7

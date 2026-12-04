@@ -31,6 +31,7 @@ def test_validate_without_selection_shows_message(qtbot, monkeypatch):
     qtbot.addWidget(page)
 
     page._on_validate_clicked()
+    qtbot.waitUntil(lambda: page._validation_thread is None, timeout=5000)
 
     assert called == [True]
 
@@ -42,13 +43,14 @@ def test_validate_runs_check_and_renders_results(qtbot, monkeypatch):
     )
     monkeypatch.setattr(
         "ltlsplitter.gui.pages.decomposition_validation.validate_decomposition",
-        lambda original_pt, original_ft, subs, variables: validation,
+        lambda original_pt, original_ft, subs, variables, **_kw: validation,
     )
     state = _state_with_import()
     page = DecompositionValidationPage(state)
     qtbot.addWidget(page)
 
     page._on_validate_clicked()
+    qtbot.waitUntil(lambda: page._validation_thread is None, timeout=5000)
 
     assert state.validation is validation
     assert "nuxmv: pass" in page.equivalence_label.text().lower()
@@ -90,8 +92,8 @@ def test_what_is_tested_shows_original_and_sub_formulas_and_what_each_check_comp
     assert "r1.1" in text and "(G a)" in text
     assert "r1.2" in text
     # the checks are listed by name, not by re-printing every formula
-    assert "r1.1 & r1.2  ≡  original ?" in text
-    assert "r1.1  ≡  original ?" in text and "r1.2  ≡  original ?" in text
+    assert "r1.1 & r1.2  ≡  original" in text and "?" not in text
+    assert "  r1.1  ≡  original" in text and "  r1.2  ≡  original" in text
     assert "(G a) & (G (a -> b))" not in text
 
 
@@ -120,7 +122,7 @@ def test_retry_calls_decompose_and_resets_validation(qtbot, monkeypatch):
     new_subs = [SubFormula(id="r1.1", pt_formula="(H a)", ft_formula="(G a)")]
     captured = {}
 
-    def fake_decompose(parent_id, pt, ft, count, api_key=None, feedback=None):
+    def fake_decompose(parent_id, pt, ft, count, api_key=None, feedback=None, strength=0):
         captured["feedback"] = feedback
         return new_subs
 
@@ -165,7 +167,7 @@ def test_results_belong_to_their_decomposition_and_come_back_when_reselected(qtb
     validation = DecompositionValidation(equivalence=[ToolCheckResult(tool="nuXmv", passed=True)], nondegeneracy={})
     monkeypatch.setattr(
         "ltlsplitter.gui.pages.decomposition_validation.validate_decomposition",
-        lambda original_pt, original_ft, subs, variables: validation,
+        lambda original_pt, original_ft, subs, variables, **_kw: validation,
     )
     monkeypatch.setattr(
         "ltlsplitter.gui.pages.decomposition_validation.append_evaluation",
@@ -177,6 +179,7 @@ def test_results_belong_to_their_decomposition_and_come_back_when_reselected(qtb
     qtbot.addWidget(page)
     page.on_show()
     page._on_validate_clicked()
+    qtbot.waitUntil(lambda: page._validation_thread is None, timeout=5000)
     assert "logged to" in page.log_label.text().lower()
 
     state.selected_requirement_id = "r2"
@@ -197,3 +200,80 @@ def test_editing_a_formula_hides_the_old_result():
     state.fret_import.requirement("r1.2").ft_formula = "(G (b & a))"
 
     assert state.validation is None
+
+
+def test_retry_button_only_shows_after_a_failed_validation(qtbot, monkeypatch):
+    results = iter([
+        DecompositionValidation(equivalence=[ToolCheckResult(tool="nuXmv", passed=True)]),
+        DecompositionValidation(equivalence=[ToolCheckResult(tool="nuXmv", passed=False)]),
+    ])
+    monkeypatch.setattr(
+        "ltlsplitter.gui.pages.decomposition_validation.validate_decomposition",
+        lambda original_pt, original_ft, subs, variables, **_kw: next(results),
+    )
+    page = DecompositionValidationPage(_state_with_import())
+    qtbot.addWidget(page)
+    page.show()
+    page.on_show()
+    assert not page.retry_button.isVisible()
+
+    page._on_validate_clicked()
+    qtbot.waitUntil(lambda: page._validation_thread is None, timeout=5000)
+    assert not page.retry_button.isVisible()
+
+    page._on_validate_clicked()
+    qtbot.waitUntil(lambda: page._validation_thread is None, timeout=5000)
+    assert page.retry_button.isVisible()
+
+
+def _isolated_settings(tmp_path):
+    from PySide6.QtCore import QSettings
+    QSettings.setPath(QSettings.Format.NativeFormat, QSettings.Scope.UserScope, str(tmp_path))
+    QSettings("LTLsplitter", "LTLsplitter").remove("validation/timeout_seconds")
+
+
+def test_timeout_setting_reaches_the_validation(qtbot, monkeypatch, tmp_path):
+    _isolated_settings(tmp_path)
+    seen = {}
+
+    def fake(original_pt, original_ft, subs, variables, timeout_seconds=None, cancel=None):
+        seen["timeout"] = timeout_seconds
+        return DecompositionValidation(equivalence=[ToolCheckResult(tool="nuXmv", passed=True)])
+
+    monkeypatch.setattr("ltlsplitter.gui.pages.decomposition_validation.validate_decomposition", fake)
+    page = DecompositionValidationPage(_state_with_import())
+    qtbot.addWidget(page)
+    assert page.timeout_spin.value() == 120
+    page.timeout_spin.setValue(30)
+
+    page._on_validate_clicked()
+    qtbot.waitUntil(lambda: page._validation_thread is None, timeout=5000)
+
+    assert seen["timeout"] == 30
+
+
+def test_stop_cancels_a_running_validation_and_logs_nothing(qtbot, monkeypatch, tmp_path):
+    from ltlsplitter.core.equivalence_check import ValidationCancelled
+
+    def slow(original_pt, original_ft, subs, variables, timeout_seconds=None, cancel=None):
+        assert cancel.wait(5)
+        raise ValidationCancelled()
+
+    monkeypatch.setattr("ltlsplitter.gui.pages.decomposition_validation.validate_decomposition", slow)
+    appended = []
+    monkeypatch.setattr("ltlsplitter.gui.pages.decomposition_validation.append_evaluation",
+                        lambda *a: appended.append(a))
+    state = _state_with_import()
+    state.use_case_dir = str(tmp_path)
+    page = DecompositionValidationPage(state)
+    qtbot.addWidget(page)
+    page.show()
+
+    page._on_validate_clicked()
+    assert page.stop_button.isVisible() and not page.validate_button.isEnabled()
+    page.stop_button.click()
+    qtbot.waitUntil(lambda: page._validation_thread is None, timeout=5000)
+
+    assert "stopped" in page.progress_label.text().lower()
+    assert not page.stop_button.isVisible() and page.validate_button.isEnabled()
+    assert appended == [] and state.validation is None

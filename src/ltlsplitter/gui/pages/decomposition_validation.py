@@ -1,23 +1,28 @@
 from __future__ import annotations
 
 import html
+import threading
+import time
 
-from PySide6.QtCore import QSettings, Qt
-from PySide6.QtWidgets import QLabel, QMessageBox, QPushButton, QVBoxLayout
+from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QMessageBox, QPushButton, QSpinBox, QVBoxLayout
 
 from pathlib import Path
 
-from ltlsplitter.core.equivalence_check import validate_decomposition
+from ltlsplitter.core.equivalence_check import ValidationCancelled, validate_decomposition
 from ltlsplitter.core.evaluation_log import append_evaluation, evaluation_row
 from ltlsplitter.core.llm_decompose import MissingAPIKeyError, decompose
 from ltlsplitter.core.models import FretRequirement, ToolCheckResult
 from ltlsplitter.core.project_state import ProjectState
 from ltlsplitter.gui.pages.base import WizardPage
 from ltlsplitter.gui.theme import compact, set_status, theme_manager
+from ltlsplitter.gui.worker import run_in_background
 
 _SETTINGS_ORG = "LTLsplitter"
 _SETTINGS_APP = "LTLsplitter"
 _API_KEY_SETTING = "anthropic/api_key"
+_TIMEOUT_SETTING = "validation/timeout_seconds"
+_DEFAULT_TIMEOUT = 120
 
 _DETAILS_SHOWN = 160
 
@@ -40,9 +45,44 @@ class DecompositionValidationPage(WizardPage):
         super().__init__(state, parent)
         self._settings = QSettings(_SETTINGS_ORG, _SETTINGS_APP)
 
-        validate_button = compact(QPushButton("Validate Decomposition"))
-        validate_button.clicked.connect(self._on_validate_clicked)
-        self.content_layout.addWidget(validate_button)
+        run_row = QHBoxLayout()
+        self.validate_button = compact(QPushButton("Validate Decomposition"))
+        self.validate_button.clicked.connect(self._on_validate_clicked)
+        run_row.addWidget(self.validate_button)
+        self.stop_button = compact(QPushButton("Stop"))
+        self.stop_button.clicked.connect(self._on_stop_clicked)
+        self.stop_button.setVisible(False)
+        run_row.addWidget(self.stop_button)
+        run_row.addSpacing(16)
+        run_row.addWidget(QLabel("Timeout per check:"))
+        self.timeout_spin = QSpinBox()
+        self.timeout_spin.setRange(1, 3600)
+        self.timeout_spin.setSuffix(" s")
+        self.timeout_spin.setToolTip(
+            "The most time one tool may spend on one check (e.g. SPIN on the soundness check), "
+            "counting every process it starts. When it runs out, the tool is killed and that "
+            "check is reported as ERROR (timed out). Saved for next time."
+        )
+        try:
+            saved = int(self._settings.value(_TIMEOUT_SETTING, _DEFAULT_TIMEOUT))
+        except (TypeError, ValueError):
+            saved = _DEFAULT_TIMEOUT
+        self.timeout_spin.setValue(saved)
+        self.timeout_spin.valueChanged.connect(self._on_timeout_changed)
+        run_row.addWidget(self.timeout_spin)
+        self.worst_case_label = QLabel()
+        run_row.addWidget(self.worst_case_label)
+        run_row.addStretch()
+        self.content_layout.addLayout(run_row)
+
+        self.progress_label = QLabel()
+        self.content_layout.addWidget(self.progress_label)
+        self._validation_thread = None
+        self._cancel: threading.Event | None = None
+        self._started_at = 0.0
+        self._elapsed_timer = QTimer(self)
+        self._elapsed_timer.setInterval(500)
+        self._elapsed_timer.timeout.connect(self._update_progress)
 
         self.log_label = QLabel()
         self._log_key = None
@@ -73,10 +113,31 @@ class DecompositionValidationPage(WizardPage):
         self.retry_button.clicked.connect(self._on_retry_clicked)
         retry_row.addWidget(self.retry_button)
         self.content_layout.addLayout(retry_row)
+        self.retry_button.setVisible(False)  # only offered after a check fails
 
         self.content_layout.addStretch()
 
+    def _on_timeout_changed(self, value: int) -> None:
+        self._settings.setValue(_TIMEOUT_SETTING, value)
+        self._update_worst_case()
+
+    def _update_worst_case(self) -> None:
+        """Upper bound for one validation: (soundness + one spread check per part) x 3 tools
+        x the timeout -- reached only if every single check runs out of time."""
+        subs = self.state.active_sub_formulas()
+        if len(subs) < 2:
+            self.worst_case_label.clear()
+            return
+        seconds = (1 + len(subs)) * 3 * self.timeout_spin.value()
+        text = f"{seconds / 60:.0f} min" if seconds >= 120 else f"{seconds} s"
+        self.worst_case_label.setText(f"(worst case for this split: {text})")
+
+    def _update_progress(self) -> None:
+        elapsed = time.monotonic() - self._started_at
+        self.progress_label.setText(f"Validating… {elapsed:.0f} s (Stop to cancel)")
+
     def on_show(self) -> None:
+        self._update_worst_case()
         self._render_what_is_tested()
         self._render(self.state.validation)
         # The "Logged to ..." line belongs to the decomposition it was written for.
@@ -114,10 +175,10 @@ class DecompositionValidationPage(WizardPage):
         # The checks are written with names standing in for the formulas above -- spelling
         # every formula out again (once per check) overflowed the page on real requirements.
         lines.append("")
-        lines.append(f"Soundness:  {' & '.join(s.id for s in sub_formulas)}  ≡  original ?")
-        lines.append("Semantic spread (each must be NO):")
+        lines.append(f"Soundness (must hold):  {' & '.join(s.id for s in sub_formulas)}  ≡  original")
+        lines.append("Semantic spread (each must NOT hold):")
         for sub in sub_formulas:
-            lines.append(f"  {sub.id}  ≡  original ?")
+            lines.append(f"  {sub.id}  ≡  original")
 
         self.what_is_tested_label.setText("\n".join(lines))
 
@@ -141,6 +202,7 @@ class DecompositionValidationPage(WizardPage):
         return "<br>".join(lines)
 
     def _render(self, validation) -> None:
+        self.retry_button.setVisible(validation is not None and not validation.all_passed)
         if validation is None:
             self.equivalence_label.setText("(not validated yet)")
             self.nondegeneracy_label.setText("")
@@ -163,16 +225,57 @@ class DecompositionValidationPage(WizardPage):
             QMessageBox.information(self, "Nothing to validate", "Import a FRET file and select a requirement on page 1 first.")
             return
 
+        if self._validation_thread is not None:
+            return  # one validation at a time
         self._render_what_is_tested()
-        variables = self.state.fret_import.variables
-        try:
-            validation = validate_decomposition(req.pt_formula, req.ft_formula, sub_formulas, variables)
-        except Exception as exc:  # noqa: BLE001 -- surface any model-checker subprocess/timeout failure
+        variables = list(self.state.fret_import.variables)
+        timeout = self.timeout_spin.value()
+        key = self.state.decomposition_key()
+        self._cancel = cancel = threading.Event()
+        self._started_at = time.monotonic()
+        self.stop_button.setVisible(True)
+        self.stop_button.setEnabled(True)
+        self.retry_button.setVisible(False)
+        self._update_progress()
+        self._elapsed_timer.start()
+        # Off the GUI thread: a long check used to freeze the window ("not responding").
+        self._validation_thread = run_in_background(
+            self,
+            lambda: validate_decomposition(
+                req.pt_formula, req.ft_formula, sub_formulas, variables,
+                timeout_seconds=timeout, cancel=cancel,
+            ),
+            lambda validation, exc: self._on_validation_done(req, sub_formulas, key, validation, exc),
+            busy_widgets=(self.validate_button, self.timeout_spin),
+        )
+
+    def _on_stop_clicked(self) -> None:
+        if self._cancel is not None:
+            self._cancel.set()
+            self.stop_button.setEnabled(False)
+            self.progress_label.setText("Stopping…")
+
+    def _on_validation_done(self, req, sub_formulas, key, validation, exc) -> None:
+        self._validation_thread = None
+        self._cancel = None
+        self._elapsed_timer.stop()
+        self.stop_button.setVisible(False)
+        if isinstance(exc, ValidationCancelled):
+            self.progress_label.setText("Validation stopped -- nothing was logged.")
+            self._render(self.state.validation)
+            return
+        if exc is not None:  # surface any model-checker subprocess failure
+            self.progress_label.clear()
             QMessageBox.critical(self, "Validation failed", f"Couldn't validate the decomposition: {exc}")
             return
-        self.state.validation = validation
-        self._render(validation)
-        self._log_key = self.state.decomposition_key()
+        took = validation.seconds if validation.seconds is not None else time.monotonic() - self._started_at
+        self.progress_label.setText(f"Finished in {took:.1f} s.")
+        # Stored under the decomposition it was run for, even if the selection changed meanwhile.
+        if key is not None:
+            self.state.validations[key] = validation
+        if self.state.decomposition_key() == key:
+            self._render(validation)
+        self._log_key = key
         self._log_evaluation(req, sub_formulas, validation)
 
     def _log_evaluation(self, req, sub_formulas, validation) -> None:
@@ -194,6 +297,7 @@ class DecompositionValidationPage(WizardPage):
             declared_names={v.name for v in self.state.fret_import.variables},
             source_file=self.state.fret_import_path,
             variables=self.state.fret_import.variables,
+            split_strength=self.state.split_strengths.get(req.reqid),
         )
         try:
             path = append_evaluation(self.state.use_case_dir, row)
@@ -218,7 +322,10 @@ class DecompositionValidationPage(WizardPage):
         count = len(self.state.sub_formulas) or 2
         api_key = self._settings.value(_API_KEY_SETTING, "")
         try:
-            sub_formulas = decompose(req.reqid, req.pt_formula, req.ft_formula, count, api_key=api_key, feedback=feedback)
+            sub_formulas = decompose(
+                req.reqid, req.pt_formula, req.ft_formula, count, api_key=api_key, feedback=feedback,
+                strength=self.state.split_strength,
+            )
         except MissingAPIKeyError as exc:
             QMessageBox.information(self, "API key needed", str(exc))
             return
@@ -228,6 +335,7 @@ class DecompositionValidationPage(WizardPage):
 
         self.state.split_accepted = True
         self.state.sub_formulas = sub_formulas
+        self.state.split_strengths[req.reqid] = self.state.split_strength
         self.state.validation = None
         self._render_what_is_tested()
         self._render(None)

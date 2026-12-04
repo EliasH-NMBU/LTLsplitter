@@ -131,7 +131,9 @@ def test_validate_appends_a_row_for_a_split(qtbot, monkeypatch, tmp_path):
     qtbot.addWidget(page)
 
     page._on_validate_clicked()
+    qtbot.waitUntil(lambda: page._validation_thread is None, timeout=5000)
     page._on_validate_clicked()
+    qtbot.waitUntil(lambda: page._validation_thread is None, timeout=5000)
 
     with (tmp_path / "uc" / EVALUATION_FILE_NAME).open() as handle:
         rows = list(csv.DictReader(handle))
@@ -151,6 +153,7 @@ def test_validate_does_not_log_an_unsplit_requirement(qtbot, monkeypatch, tmp_pa
     qtbot.addWidget(page)
 
     page._on_validate_clicked()
+    qtbot.waitUntil(lambda: page._validation_thread is None, timeout=5000)
 
     assert not (tmp_path / "uc" / EVALUATION_FILE_NAME).exists()
     assert "isn't split" in page.log_label.text()

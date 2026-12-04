@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import os
 import re
 import shutil
+import signal
 import subprocess
+import threading
 import time
 import tempfile
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
@@ -21,6 +25,72 @@ from ltlsplitter.core.realizability import ToolNotFoundError, _find_binary, _nux
 from ltlsplitter.core.typed_atoms import extract_typed_comparisons
 
 _SUBPROCESS_TIMEOUT_SECONDS = 120
+"""Default time limit for one tool's check of one formula (page 2 lets the user change it)."""
+
+
+class ValidationCancelled(Exception):
+    """The user stopped the validation; every tool process it had started has been killed."""
+
+
+@dataclass
+class _Budget:
+    """One tool check's wall-clock budget, shared by every process that check starts -- SPIN
+    alone runs up to 7 (spin -f, then spin -a / gcc / pan twice), which with a per-process
+    limit let a single "120 s" check run for about 14 minutes."""
+    seconds: float
+    deadline: float
+    cancel: threading.Event | None = None
+
+    @classmethod
+    def start(cls, seconds: float, cancel: threading.Event | None = None) -> "_Budget":
+        return cls(seconds, time.monotonic() + seconds, cancel)
+
+
+_budget: ContextVar[_Budget | None] = ContextVar("equivalence_check_budget", default=None)
+
+
+def _limit_text() -> str:
+    budget = _budget.get()
+    return f"{(budget.seconds if budget else _SUBPROCESS_TIMEOUT_SECONDS):g}s"
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
+    """subprocess.run for the model checkers, with a limit that actually holds: the process
+    gets its own process group, and when the check's budget runs out (or the user presses
+    Stop) the whole group is killed -- a plain run(timeout=) kills only the direct child, and
+    then waits for the pipes to close, which a surviving grandchild can keep open forever.
+    Raises subprocess.TimeoutExpired when the budget is spent, ValidationCancelled on Stop."""
+    budget = _budget.get() or _Budget.start(_SUBPROCESS_TIMEOUT_SECONDS)
+    proc = subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        start_new_session=True, **kwargs,
+    )
+    try:
+        while True:
+            remaining = budget.deadline - time.monotonic()
+            if budget.cancel is not None and budget.cancel.is_set():
+                _kill_group(proc)
+                proc.communicate()
+                raise ValidationCancelled()
+            if remaining <= 0:
+                _kill_group(proc)
+                proc.communicate()
+                raise subprocess.TimeoutExpired(cmd, budget.seconds)
+            try:
+                stdout, stderr = proc.communicate(timeout=min(0.2, remaining))
+                return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+            except subprocess.TimeoutExpired:
+                continue
+    except BaseException:
+        _kill_group(proc)
+        raise
 
 # -- shared helpers -----------------------------------------------------------------------
 
@@ -181,10 +251,9 @@ def _run_nuxmv_check(nuxmv: Path, smv_text: str) -> str:
         model_path.write_text(smv_text)
         commands_path = Path(tmp) / "commands.txt"
         commands_path.write_text("go\ncheck_ltlspec\nquit\n")
-        result = subprocess.run(
+        result = _run(
             [str(nuxmv), "-source", str(commands_path), str(model_path)],
-            capture_output=True, text=True, timeout=_SUBPROCESS_TIMEOUT_SECONDS,
-            stdin=subprocess.DEVNULL, env=_nuxmv_env(),
+            env=_nuxmv_env(),
         )
         return result.stdout + result.stderr
 
@@ -200,7 +269,7 @@ def _check_tautology_nuxmv(formula: str, variables: list[Variable]) -> _Tautolog
     try:
         output = _run_nuxmv_check(nuxmv, _nuxmv_model(variables, formula))
     except subprocess.TimeoutExpired:
-        return _TautologyCheck("error", f"nuXmv timed out after {_SUBPROCESS_TIMEOUT_SECONDS}s.")
+        return _TautologyCheck("error", f"nuXmv timed out after {_limit_text()}.")
     match = _NUXMV_TAUTOLOGY_RE.search(output)
     if not match:
         type_error = re.search(r"illegal operand types? of [^\n]*", output)
@@ -257,12 +326,11 @@ def _check_tautology_spot(formula: str, variables: list[Variable]) -> _Tautology
     # of Spot's other formula-reference options taking a FILENAME, this one doesn't), so
     # formula is a tautology iff it's equivalent to the constant "1" (true).
     try:
-        result = subprocess.run(
+        result = _run(
             [str(ltlfilt), "--equivalent-to=1", "-f", quoted_formula, "-q"],
-            capture_output=True, text=True, timeout=_SUBPROCESS_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL,
         )
     except subprocess.TimeoutExpired:
-        return _TautologyCheck("error", f"ltlfilt timed out after {_SUBPROCESS_TIMEOUT_SECONDS}s.")
+        return _TautologyCheck("error", f"ltlfilt timed out after {_limit_text()}.")
 
     if result.returncode not in (0, 1):
         output = (result.stdout + result.stderr).strip()
@@ -433,12 +501,11 @@ def _check_tautology_spin(formula: str, variables: list[Variable]) -> _Tautology
     # UseCase6: SPIN called "u -> F d" plus the edge case equivalent to the edge case alone,
     # because "u true, d false at step 0" was never explored).
     try:
-        never_claim = subprocess.run(
+        never_claim = _run(
             [str(spin), "-f", _to_spin_syntax(f"!(X ({formula}))")],
-            capture_output=True, text=True, timeout=_SUBPROCESS_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL,
         )
     except subprocess.TimeoutExpired:
-        return _TautologyCheck("error", f"spin -f timed out after {_SUBPROCESS_TIMEOUT_SECONDS}s translating the formula to a never claim.")
+        return _TautologyCheck("error", f"spin -f timed out after {_limit_text()} translating the formula to a never claim.")
     if never_claim.returncode != 0 or not never_claim.stdout.strip():
         output = (never_claim.stdout + never_claim.stderr).strip()
         return _TautologyCheck("error", f"Couldn't parse formula with spin -f:\n{output[-1500:]}")
@@ -495,37 +562,34 @@ def _check_tautology_spin(formula: str, variables: list[Variable]) -> _Tautology
             model_path.write_text(_promela_model(formula, variables, start_first) + "\n" + never_claim_text)
 
             try:
-                gen = subprocess.run(
+                gen = _run(
                     [str(spin), "-a", model_path.name],
-                    capture_output=True, text=True, timeout=_SUBPROCESS_TIMEOUT_SECONDS,
-                    stdin=subprocess.DEVNULL, cwd=tmp_path,
+                    cwd=tmp_path,
                 )
             except subprocess.TimeoutExpired:
-                return _TautologyCheck("error", f"spin -a timed out after {_SUBPROCESS_TIMEOUT_SECONDS}s.")
+                return _TautologyCheck("error", f"spin -a timed out after {_limit_text()}.")
             if gen.returncode != 0:
                 output = (gen.stdout + gen.stderr).strip()
                 return _TautologyCheck("error", f"spin -a failed:\n{output[-1500:]}")
 
             try:
-                build = subprocess.run(
+                build = _run(
                     [compiler, "-O2", "-o", "pan", "pan.c"],
-                    capture_output=True, text=True, timeout=_SUBPROCESS_TIMEOUT_SECONDS,
-                    stdin=subprocess.DEVNULL, cwd=tmp_path,
+                    cwd=tmp_path,
                 )
             except subprocess.TimeoutExpired:
-                return _TautologyCheck("error", f"pan.c build timed out after {_SUBPROCESS_TIMEOUT_SECONDS}s.")
+                return _TautologyCheck("error", f"pan.c build timed out after {_limit_text()}.")
             if build.returncode != 0:
                 output = (build.stdout + build.stderr).strip()
                 return _TautologyCheck("error", f"pan.c build failed:\n{output[-1500:]}")
 
             try:
-                run = subprocess.run(
+                run = _run(
                     [str(tmp_path / "pan"), "-a"],
-                    capture_output=True, text=True, timeout=_SUBPROCESS_TIMEOUT_SECONDS,
-                    stdin=subprocess.DEVNULL, cwd=tmp_path,
+                    cwd=tmp_path,
                 )
             except subprocess.TimeoutExpired:
-                return _TautologyCheck("error", f"pan state-space search timed out after {_SUBPROCESS_TIMEOUT_SECONDS}s.")
+                return _TautologyCheck("error", f"pan state-space search timed out after {_limit_text()}.")
             output = run.stdout + run.stderr
             last_output = output
 
@@ -565,7 +629,13 @@ def _at_every_step(pt_formula: str) -> str:
     return f"G ({pt_formula})"
 
 
-def _check_all_tools(pt_formula: str, ft_formula: str, variables: list[Variable]) -> list[tuple[str, _TautologyCheck, float]]:
+def _check_all_tools(
+    pt_formula: str,
+    ft_formula: str,
+    variables: list[Variable],
+    timeout_seconds: float = _SUBPROCESS_TIMEOUT_SECONDS,
+    cancel: threading.Event | None = None,
+) -> list[tuple[str, _TautologyCheck, float]]:
     # Only nuXmv supports past-time operators (H/O/S/Y) -- confirmed against the real binaries,
     # not assumed. Spot and SPIN both only parse future-time LTL, so they validate the ft form.
     # See the README's "which LTL form" note. (Each _check_tautology_* function already fast-
@@ -579,8 +649,14 @@ def _check_all_tools(pt_formula: str, ft_formula: str, variables: list[Variable]
     ]
     results = []
     for tool, run in checks:
+        if cancel is not None and cancel.is_set():
+            raise ValidationCancelled()
         start = time.perf_counter()
-        check = run()
+        token = _budget.set(_Budget.start(timeout_seconds, cancel))
+        try:
+            check = run()
+        finally:
+            _budget.reset(token)
         results.append((tool, check, time.perf_counter() - start))
     return results
 
@@ -590,16 +666,21 @@ def validate_decomposition(
     original_ft: str,
     sub_formulas: list[SubFormula],
     variables: list[Variable],
+    timeout_seconds: float = _SUBPROCESS_TIMEOUT_SECONDS,
+    cancel: threading.Event | None = None,
 ) -> DecompositionValidation:
     """Checks, with nuXmv/Spot/SPIN, that the sub-formulas' conjunction is equivalent to the
     original formula, and that no single sub-formula is -- by itself -- already equivalent to
-    the whole original (which would mean it wasn't a genuine split)."""
+    the whole original (which would mean it wasn't a genuine split).
+
+    Each tool's check of each formula gets at most `timeout_seconds` of wall-clock time in
+    total (a hard limit -- see _run); setting `cancel` stops the run with ValidationCancelled."""
     start = time.perf_counter()
     conjunction_pt = _biconditional(original_pt, _conjunction([s.pt_formula for s in sub_formulas]))
     conjunction_ft = _biconditional(original_ft, _conjunction([s.ft_formula for s in sub_formulas]))
     equivalence = [
         _as_equivalence_result(tool, check, seconds)
-        for tool, check, seconds in _check_all_tools(conjunction_pt, conjunction_ft, variables)
+        for tool, check, seconds in _check_all_tools(conjunction_pt, conjunction_ft, variables, timeout_seconds, cancel)
     ]
 
     nondegeneracy: dict[str, list[ToolCheckResult]] = {}
@@ -609,9 +690,10 @@ def validate_decomposition(
             sub_ft = _biconditional(original_ft, sub.ft_formula)
             nondegeneracy[sub.id] = [
                 _as_nondegeneracy_result(tool, check, seconds)
-                for tool, check, seconds in _check_all_tools(sub_pt, sub_ft, variables)
+                for tool, check, seconds in _check_all_tools(sub_pt, sub_ft, variables, timeout_seconds, cancel)
             ]
 
     return DecompositionValidation(
         equivalence=equivalence, nondegeneracy=nondegeneracy, seconds=time.perf_counter() - start,
+        timeout_seconds=timeout_seconds,
     )
