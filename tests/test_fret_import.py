@@ -11,7 +11,7 @@ from ltlsplitter.core.fret_import import (
 )
 from ltlsplitter.core.models import FretImport, FretRequirement, Variable, VariableRole, VariableType
 
-_FIXTURE = Path(__file__).parent / "fixtures" / "sRobotFRETfile.json"
+_FIXTURE = Path(__file__).parent / "fixtures" / "UVAgricultureRobot" / "sRobotFRETfile.json"
 
 
 def test_import_fret_file_parses_requirements_and_variables():

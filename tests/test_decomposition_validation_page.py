@@ -146,3 +146,54 @@ def test_failure_details_are_shortened_on_screen_but_not_for_retry():
     shown = DecompositionValidationPage._format_results(results)
     assert "second line" not in shown and "…" in shown
     assert "second line" in DecompositionValidationPage._format_results(results, full_details=True)
+
+
+def _state_with_two_saved_splits() -> ProjectState:
+    reqs = [
+        FretRequirement(reqid="r1", fulltext="...", pt_formula="(H (a & b))", ft_formula="(G (a & b))"),
+        FretRequirement(reqid="r1.1", fulltext="...", pt_formula="(H a)", ft_formula="(G a)", parent_reqid="r1"),
+        FretRequirement(reqid="r1.2", fulltext="...", pt_formula="(H b)", ft_formula="(G b)", parent_reqid="r1"),
+        FretRequirement(reqid="r2", fulltext="...", pt_formula="(H (a | b))", ft_formula="(G (a | b))"),
+        FretRequirement(reqid="r2.1", fulltext="...", pt_formula="(H a)", ft_formula="(G a)", parent_reqid="r2"),
+        FretRequirement(reqid="r2.2", fulltext="...", pt_formula="(H b)", ft_formula="(G b)", parent_reqid="r2"),
+    ]
+    variables = [Variable(name="a", type=VariableType.BOOL), Variable(name="b", type=VariableType.BOOL)]
+    return ProjectState(fret_import=FretImport(project="demo", requirements=reqs, variables=variables), selected_requirement_id="r1")
+
+
+def test_results_belong_to_their_decomposition_and_come_back_when_reselected(qtbot, monkeypatch, tmp_path):
+    validation = DecompositionValidation(equivalence=[ToolCheckResult(tool="nuXmv", passed=True)], nondegeneracy={})
+    monkeypatch.setattr(
+        "ltlsplitter.gui.pages.decomposition_validation.validate_decomposition",
+        lambda original_pt, original_ft, subs, variables: validation,
+    )
+    monkeypatch.setattr(
+        "ltlsplitter.gui.pages.decomposition_validation.append_evaluation",
+        lambda use_case_dir, row: tmp_path / "decomposition_evaluations.csv",
+    )
+    state = _state_with_two_saved_splits()
+    state.use_case_dir = str(tmp_path)
+    page = DecompositionValidationPage(state)
+    qtbot.addWidget(page)
+    page.on_show()
+    page._on_validate_clicked()
+    assert "logged to" in page.log_label.text().lower()
+
+    state.selected_requirement_id = "r2"
+    page.on_show()
+    assert state.validation is None
+    assert page.equivalence_label.text() == "(not validated yet)"
+    assert page.log_label.text() == ""
+
+    state.selected_requirement_id = "r1"
+    page.on_show()
+    assert state.validation is validation
+    assert "nuxmv: pass" in page.equivalence_label.text().lower()
+
+
+def test_editing_a_formula_hides_the_old_result():
+    state = _state_with_two_saved_splits()
+    state.validation = DecompositionValidation(equivalence=[ToolCheckResult(tool="nuXmv", passed=True)])
+    state.fret_import.requirement("r1.2").ft_formula = "(G (b & a))"
+
+    assert state.validation is None

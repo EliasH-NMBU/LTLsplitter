@@ -360,6 +360,7 @@ class ImportSplitPage(WizardPage):
         self.state.split_suggestion = None
         self.state.split_accepted = False
         self.state.sub_formulas = []
+        self.state.validations.clear()  # a different file: its variables may differ too
         self.force_split_button.setVisible(False)
         self.save_status_label.clear()
         self.search_status_label.clear()
@@ -1061,7 +1062,7 @@ class ImportSplitPage(WizardPage):
             return False
         fret_import.variables[index] = updated
         # Anything validated with the old type/range is stale now.
-        self.state.validation = None
+        self.state.validations.clear()
         self.state.realizability_results = {}
         if self._save_session() is None:
             self._refresh_formula_display()

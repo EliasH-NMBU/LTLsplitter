@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import time
 import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -126,15 +127,26 @@ class _TautologyCheck:
     details: str = ""
 
 
-def _as_equivalence_result(tool: str, check: _TautologyCheck) -> ToolCheckResult:
+def _timed_out(check: _TautologyCheck) -> bool:
+    # Every timeout path in this module reports "... timed out after Ns ..." as an error.
+    return check.status not in ("tautology", "not_tautology") and "timed out" in check.details
+
+
+def _as_equivalence_result(tool: str, check: _TautologyCheck, seconds: float | None = None) -> ToolCheckResult:
     status = {"tautology": "pass", "not_tautology": "fail"}.get(check.status, "error")
-    return ToolCheckResult(tool=tool, passed=status == "pass", details=check.details, status=status)
+    return ToolCheckResult(
+        tool=tool, passed=status == "pass", details=check.details, status=status,
+        seconds=seconds, timed_out=_timed_out(check),
+    )
 
 
-def _as_nondegeneracy_result(tool: str, check: _TautologyCheck) -> ToolCheckResult:
+def _as_nondegeneracy_result(tool: str, check: _TautologyCheck, seconds: float | None = None) -> ToolCheckResult:
     """Non-degenerate means the sub-formula is NOT equivalent to the original."""
     status = {"not_tautology": "pass", "tautology": "fail"}.get(check.status, "error")
-    return ToolCheckResult(tool=tool, passed=status == "pass", details=check.details, status=status)
+    return ToolCheckResult(
+        tool=tool, passed=status == "pass", details=check.details, status=status,
+        seconds=seconds, timed_out=_timed_out(check),
+    )
 
 
 # -- nuXmv: both pt and ft use H/G-style LTL nuXmv understands natively -----------------------
@@ -553,17 +565,24 @@ def _at_every_step(pt_formula: str) -> str:
     return f"G ({pt_formula})"
 
 
-def _check_all_tools(pt_formula: str, ft_formula: str, variables: list[Variable]) -> list[tuple[str, _TautologyCheck]]:
+def _check_all_tools(pt_formula: str, ft_formula: str, variables: list[Variable]) -> list[tuple[str, _TautologyCheck, float]]:
     # Only nuXmv supports past-time operators (H/O/S/Y) -- confirmed against the real binaries,
     # not assumed. Spot and SPIN both only parse future-time LTL, so they validate the ft form.
     # See the README's "which LTL form" note. (Each _check_tautology_* function already fast-
     # paths an exact self-comparison via _is_trivial_tautology on its own -- not repeated here
     # -- so a direct call to one of them gets the same protection as going through here.)
-    return [
-        ("nuXmv", _check_tautology_nuxmv(_at_every_step(pt_formula), variables)),
-        ("Spot", _check_tautology_spot(ft_formula, variables)),
-        ("SPIN", _check_tautology_spin(ft_formula, variables)),
+    # Each tool is timed on its own (wall clock), for the evaluation log's timing columns.
+    checks = [
+        ("nuXmv", lambda: _check_tautology_nuxmv(_at_every_step(pt_formula), variables)),
+        ("Spot", lambda: _check_tautology_spot(ft_formula, variables)),
+        ("SPIN", lambda: _check_tautology_spin(ft_formula, variables)),
     ]
+    results = []
+    for tool, run in checks:
+        start = time.perf_counter()
+        check = run()
+        results.append((tool, check, time.perf_counter() - start))
+    return results
 
 
 def validate_decomposition(
@@ -575,10 +594,12 @@ def validate_decomposition(
     """Checks, with nuXmv/Spot/SPIN, that the sub-formulas' conjunction is equivalent to the
     original formula, and that no single sub-formula is -- by itself -- already equivalent to
     the whole original (which would mean it wasn't a genuine split)."""
+    start = time.perf_counter()
     conjunction_pt = _biconditional(original_pt, _conjunction([s.pt_formula for s in sub_formulas]))
     conjunction_ft = _biconditional(original_ft, _conjunction([s.ft_formula for s in sub_formulas]))
     equivalence = [
-        _as_equivalence_result(tool, check) for tool, check in _check_all_tools(conjunction_pt, conjunction_ft, variables)
+        _as_equivalence_result(tool, check, seconds)
+        for tool, check, seconds in _check_all_tools(conjunction_pt, conjunction_ft, variables)
     ]
 
     nondegeneracy: dict[str, list[ToolCheckResult]] = {}
@@ -587,7 +608,10 @@ def validate_decomposition(
             sub_pt = _biconditional(original_pt, sub.pt_formula)
             sub_ft = _biconditional(original_ft, sub.ft_formula)
             nondegeneracy[sub.id] = [
-                _as_nondegeneracy_result(tool, check) for tool, check in _check_all_tools(sub_pt, sub_ft, variables)
+                _as_nondegeneracy_result(tool, check, seconds)
+                for tool, check, seconds in _check_all_tools(sub_pt, sub_ft, variables)
             ]
 
-    return DecompositionValidation(equivalence=equivalence, nondegeneracy=nondegeneracy)
+    return DecompositionValidation(
+        equivalence=equivalence, nondegeneracy=nondegeneracy, seconds=time.perf_counter() - start,
+    )

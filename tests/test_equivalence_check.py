@@ -419,3 +419,20 @@ def test_spin_handles_capitalised_variable_names():
 
     assert _check_tautology_spin(f"({original}) <-> ((IMUFail -> (F stop)))", variables).status == "not_tautology"
     assert _check_tautology_spin("(! IMUFail) | IMUFail", variables).status == "tautology"
+
+
+def test_validate_decomposition_times_each_tool_and_the_whole_run(monkeypatch):
+    from ltlsplitter.core import equivalence_check as ec
+    from ltlsplitter.core.models import SubFormula
+
+    monkeypatch.setattr(ec, "_check_tautology_nuxmv", lambda f, v: ec._TautologyCheck("error", "nuXmv timed out after 120s."))
+    monkeypatch.setattr(ec, "_check_tautology_spot", lambda f, v: ec._TautologyCheck("tautology", ""))
+    monkeypatch.setattr(ec, "_check_tautology_spin", lambda f, v: ec._TautologyCheck("not_tautology", ""))
+    subs = [SubFormula("r1.1", "(H a)", "(G a)"), SubFormula("r1.2", "(H b)", "(G b)")]
+
+    v = ec.validate_decomposition("(H (a & b))", "(G (a & b))", subs, [])
+
+    assert v.seconds is not None and v.seconds >= 0
+    assert all(r.seconds is not None for r in v.equivalence)
+    assert [r.timed_out for r in v.equivalence] == [True, False, False]
+    assert all(r.seconds is not None for rs in v.nondegeneracy.values() for r in rs)

@@ -68,6 +68,14 @@ COLUMNS = (
     "semantic_spread_nuxmv",
     "semantic_spread_spot",
     "semantic_spread_spin",
+    "evaluation_seconds",
+    "soundness_seconds_nuxmv",
+    "soundness_seconds_spot",
+    "soundness_seconds_spin",
+    "semantic_spread_seconds_nuxmv",
+    "semantic_spread_seconds_spot",
+    "semantic_spread_seconds_spin",
+    "timeouts",
     "all_checks_passed",
     "source_file",
 )
@@ -199,6 +207,35 @@ def evaluation_row(
     for tool in _TOOLS:
         row[f"soundness_{tool.lower()}"] = _status(_tool_result(validation.equivalence, tool))
         row[f"semantic_spread_{tool.lower()}"] = _spread_status(validation, tool)
+    row |= _timing_columns(validation)
+    return row
+
+
+def _seconds(value: float | None) -> float | str:
+    return "n/a" if value is None else round(value, 3)
+
+
+def _timing_columns(validation: DecompositionValidation) -> dict:
+    """Wall-clock seconds: the whole validation, each tool's soundness check, and each tool's
+    semantic-spread checks summed over all parts. `timeouts` names every check that hit a
+    tool's timeout (e.g. "soundness:nuXmv r1.2:SPIN"), so a run that gave up can be told
+    from one that finished."""
+    row = {"evaluation_seconds": _seconds(validation.seconds)}
+    for tool in _TOOLS:
+        sound = _tool_result(validation.equivalence, tool)
+        row[f"soundness_seconds_{tool.lower()}"] = _seconds(sound.seconds if sound else None)
+        if not validation.nondegeneracy:
+            row[f"semantic_spread_seconds_{tool.lower()}"] = "n/a"
+            continue
+        times = [r.seconds if r else None for r in (
+            _tool_result(results, tool) for results in validation.nondegeneracy.values()
+        )]
+        known = all(t is not None for t in times)
+        row[f"semantic_spread_seconds_{tool.lower()}"] = _seconds(sum(times) if known else None)
+    timeouts = [f"soundness:{r.tool}" for r in validation.equivalence if r.timed_out]
+    for sub_id, results in validation.nondegeneracy.items():
+        timeouts += [f"{sub_id}:{r.tool}" for r in results if r.timed_out]
+    row["timeouts"] = " ".join(timeouts)
     return row
 
 

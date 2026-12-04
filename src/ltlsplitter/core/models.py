@@ -146,6 +146,9 @@ class ToolCheckResult:
     status: str = ""
     """"pass", "fail" or "error" (tool missing/crashed/couldn't decide) -- `passed` alone can't
     tell a real negative verdict from a tool that never got an answer. Empty when unknown."""
+    seconds: float | None = None
+    """Wall-clock time this tool took for this one check, None if it wasn't timed."""
+    timed_out: bool = False
 
 
 @dataclass
@@ -156,6 +159,8 @@ class DecompositionValidation:
 
     equivalence: list[ToolCheckResult] = field(default_factory=list)
     nondegeneracy: dict[str, list[ToolCheckResult]] = field(default_factory=dict)
+    seconds: float | None = None
+    """Wall-clock time of the whole validation (every tool, soundness and semantic spread)."""
 
     @property
     def all_passed(self) -> bool:

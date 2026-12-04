@@ -204,3 +204,38 @@ def test_append_evaluation_upgrades_an_old_header(tmp_path):
     assert tuple(rows[0].keys()) == COLUMNS
     assert (rows[0]["requirement_id"], rows[0]["soundness_spin"], rows[0]["original_ast_size_pt"]) == ("old", "PASS", "")
     assert rows[1]["requirement_id"] == "r1"
+
+
+def test_timing_columns_record_total_per_tool_and_timeouts():
+    from ltlsplitter.core.evaluation_log import _timing_columns
+    from ltlsplitter.core.models import DecompositionValidation, ToolCheckResult
+
+    def r(tool, seconds, timed_out=False):
+        return ToolCheckResult(tool=tool, passed=not timed_out, seconds=seconds, timed_out=timed_out,
+                               status="error" if timed_out else "pass")
+
+    validation = DecompositionValidation(
+        equivalence=[r("nuXmv", 120.01, timed_out=True), r("Spot", 0.2), r("SPIN", 1.5)],
+        nondegeneracy={
+            "r1.1": [r("nuXmv", 2.0), r("Spot", 0.1), r("SPIN", 1.0)],
+            "r1.2": [r("nuXmv", 3.0), r("Spot", 0.1), r("SPIN", 120.0, timed_out=True)],
+        },
+        seconds=248.0,
+    )
+    row = _timing_columns(validation)
+
+    assert row["evaluation_seconds"] == 248.0
+    assert row["soundness_seconds_nuxmv"] == 120.01
+    assert row["semantic_spread_seconds_nuxmv"] == 5.0
+    assert row["semantic_spread_seconds_spin"] == 121.0
+    assert row["timeouts"] == "soundness:nuXmv r1.2:SPIN"
+
+
+def test_timing_columns_are_na_when_not_timed():
+    from ltlsplitter.core.evaluation_log import _timing_columns
+    from ltlsplitter.core.models import DecompositionValidation
+
+    row = _timing_columns(DecompositionValidation())
+    assert row["evaluation_seconds"] == "n/a"
+    assert row["soundness_seconds_spot"] == "n/a"
+    assert row["timeouts"] == ""

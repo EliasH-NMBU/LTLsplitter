@@ -43,12 +43,41 @@ class ProjectState:
     split_suggestion: SplitSuggestion | None = None
     split_accepted: bool = False
     sub_formulas: list[SubFormula] = field(default_factory=list)
-    validation: DecompositionValidation | None = None
+    validations: dict[tuple, DecompositionValidation] = field(default_factory=dict)
+    """Every validation run this session, keyed by decomposition_key() -- the requirement plus
+    the exact formulas of the original and each part. Page 2 shows only the one matching the
+    current selection, so switching requirement starts clean and switching back shows the
+    earlier result again; editing any formula changes the key, so a stale result never shows."""
     realizability_results: dict[str, RealizabilityResult] = field(default_factory=dict)
     """Keyed by tool name ("Strix", "Kind2") -- each checks realizability independently via a
     different algorithm (game synthesis vs. SMT/k-induction contract analysis), run side by
     side as a cross-check rather than one replacing the other."""
     generated_monitor_path: str = ""
+
+    def decomposition_key(self) -> tuple | None:
+        if self.fret_import is None or self.selected_requirement_id is None:
+            return None
+        req = self.fret_import.requirement(self.selected_requirement_id)
+        if req is None:
+            return None
+        parts = tuple((s.id, s.pt_formula, s.ft_formula) for s in self.active_sub_formulas())
+        return (req.reqid, req.pt_formula, req.ft_formula, parts)
+
+    @property
+    def validation(self) -> DecompositionValidation | None:
+        """The validation of the decomposition currently selected, if it has been run."""
+        key = self.decomposition_key()
+        return self.validations.get(key) if key is not None else None
+
+    @validation.setter
+    def validation(self, value: DecompositionValidation | None) -> None:
+        key = self.decomposition_key()
+        if key is None:
+            return
+        if value is None:
+            self.validations.pop(key, None)
+        else:
+            self.validations[key] = value
 
     def active_sub_formulas(self) -> list[SubFormula]:
         """What pages 2-4 operate on, in priority order: (1) a split just accepted in this

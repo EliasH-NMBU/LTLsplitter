@@ -45,6 +45,7 @@ class DecompositionValidationPage(WizardPage):
         self.content_layout.addWidget(validate_button)
 
         self.log_label = QLabel()
+        self._log_key = None
         self.log_label.setWordWrap(True)
         self.log_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.content_layout.addWidget(self.log_label)
@@ -78,6 +79,9 @@ class DecompositionValidationPage(WizardPage):
     def on_show(self) -> None:
         self._render_what_is_tested()
         self._render(self.state.validation)
+        # The "Logged to ..." line belongs to the decomposition it was written for.
+        if self.state.decomposition_key() != self._log_key:
+            self.log_label.clear()
 
     def _selected_requirement(self) -> FretRequirement | None:
         if self.state.fret_import and self.state.selected_requirement_id:
@@ -168,6 +172,7 @@ class DecompositionValidationPage(WizardPage):
             return
         self.state.validation = validation
         self._render(validation)
+        self._log_key = self.state.decomposition_key()
         self._log_evaluation(req, sub_formulas, validation)
 
     def _log_evaluation(self, req, sub_formulas, validation) -> None:
@@ -197,7 +202,8 @@ class DecompositionValidationPage(WizardPage):
             self.log_label.setText(f"Couldn't write the evaluation log: {exc}")
             return
         set_status(self.log_label, "success")
-        self.log_label.setText(f"Logged to {path}")
+        took = f" (validation took {validation.seconds:.1f} s)" if validation.seconds is not None else ""
+        self.log_label.setText(f"Logged to {path}{took}")
 
     def _on_retry_clicked(self) -> None:
         req = self._selected_requirement()

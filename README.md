@@ -27,7 +27,8 @@ The screenshots show a run on [`tests/fixtures/UVAgricultureRobot/sRobotFRETfile
 - **Evaluation data**: each **Validate Decomposition** on a split requirement appends a row to `data/<use case>/decomposition_evaluations.csv` with:
   - the requirement and sub-requirement ids;
   - the complexity scores below for the original and the parts;
-  - each tool's soundness and semantic-spread result (PASS / FAIL / ERROR).
+  - each tool's soundness and semantic-spread result (PASS / FAIL / ERROR);
+  - how long it took: the whole validation, and each tool's soundness and semantic-spread checks, in seconds, plus which checks hit the 120 s timeout.
 
 ### Complexity scores
 
