@@ -277,3 +277,11 @@ def test_stop_cancels_a_running_validation_and_logs_nothing(qtbot, monkeypatch, 
     assert "stopped" in page.progress_label.text().lower()
     assert not page.stop_button.isVisible() and page.validate_button.isEnabled()
     assert appended == [] and state.validation is None
+
+
+def test_a_tool_error_is_shown_as_error_not_fail():
+    text = DecompositionValidationPage._format_results([
+        ToolCheckResult(tool="nuXmv", passed=False, status="error", details="nuXmv timed out after 120s."),
+        ToolCheckResult(tool="Spot", passed=False, status="fail"),
+    ])
+    assert "nuXmv: ERROR" in text and "Spot: FAIL" in text

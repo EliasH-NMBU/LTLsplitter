@@ -507,3 +507,19 @@ def test_validate_decomposition_hands_the_timeout_to_every_tool_check(monkeypatc
     v = ec.validate_decomposition("(H (a & b))", "(G (a & b))", subs, [], timeout_seconds=7)
 
     assert seen == [7] * 9 and v.timeout_seconds == 7
+
+
+def test_nuxmv_model_declares_only_the_variables_the_check_needs():
+    from ltlsplitter.core import equivalence_check as ec
+    from ltlsplitter.core.models import Variable, VariableRole, VariableType
+
+    variables = [
+        Variable("a", VariableType.BOOL), Variable("a", VariableType.BOOL),  # duplicate name
+        Variable("displayO2%", VariableType.BOOL),                           # unusable, unused
+        Variable("ok", VariableType.BOOL, role=VariableRole.INTERNAL, assignment="c"),
+        Variable("c", VariableType.BOOL), Variable("unused", VariableType.BOOL),
+    ]
+    model = ec._nuxmv_model(variables, "G (a -> ok)")
+    assert model.count("  a : boolean;") == 1
+    assert "c : boolean" in model and "ok := c" in model
+    assert "displayO2%" not in model and "unused" not in model

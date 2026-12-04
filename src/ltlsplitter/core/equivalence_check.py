@@ -228,7 +228,28 @@ _TYPE_HINT = (
 _NUXMV_TAUTOLOGY_RE = re.compile(r"-- specification .* is (true|false)")
 
 
+def _referenced_variables(formula: str, variables: list[Variable]) -> list[Variable]:
+    """The variables a check needs: those the formula mentions, plus whatever the Internal
+    variables among them are defined from. Declaring every project variable instead made one
+    unusable name anywhere in the project (the Ventilator's "displayO2%") break every check."""
+    by_name = {}
+    for var in variables:
+        by_name.setdefault(var.name, var)
+    def mentions(text: str, name: str) -> bool:
+        return re.search(rf"(?<![\w%$.]){re.escape(name)}(?![\w%$.])", text) is not None
+    needed, pending = set(), [formula]
+    while pending:
+        text = pending.pop()
+        for name, var in by_name.items():
+            if name not in needed and mentions(text, name):
+                needed.add(name)
+                if var.role == VariableRole.INTERNAL and var.assignment:
+                    pending.append(var.assignment)
+    return [var for name, var in by_name.items() if name in needed]
+
+
 def _nuxmv_model(variables: list[Variable], ltlspec: str) -> str:
+    variables = _referenced_variables(ltlspec, variables)
     lines = ["MODULE main", "VAR"]
     free_vars = [v for v in variables if v.role != VariableRole.INTERNAL]
     if free_vars:
@@ -676,6 +697,10 @@ def validate_decomposition(
     Each tool's check of each formula gets at most `timeout_seconds` of wall-clock time in
     total (a hard limit -- see _run); setting `cancel` stops the run with ValidationCancelled."""
     start = time.perf_counter()
+    unique = {}
+    for var in variables:
+        unique.setdefault(var.name, var)  # one declaration per name, however the list was built
+    variables = list(unique.values())
     conjunction_pt = _biconditional(original_pt, _conjunction([s.pt_formula for s in sub_formulas]))
     conjunction_ft = _biconditional(original_ft, _conjunction([s.ft_formula for s in sub_formulas]))
     equivalence = [

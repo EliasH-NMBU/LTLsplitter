@@ -82,6 +82,25 @@ def infer_variable_type(name: str, formulas: list[str]) -> VariableType:
     return VariableType.INT
 
 
+def _one_record_per_name(records: list[dict]) -> list[dict]:
+    """FRET scopes variables per component, so one name can be declared several times (the
+    Ventilator export has 50 names in both "Controller" and "System"; the FSM example has
+    copies that only carry the dataType). Formulas use the bare name, so it is one variable
+    here -- declaring it twice made nuXmv and SPIN reject every model. The most complete copy
+    (role, type, assignment) is used, the first on a tie, in first-seen order; save_session
+    still writes every copy back."""
+    def completeness(record: dict) -> int:
+        return sum(bool(_normalize_type_field(record.get(k))) for k in ("idType", "dataType")) + bool(
+            record.get("assignment")
+        )
+    best: dict[str, dict] = {}
+    for record in records:
+        name = record["variable_name"]
+        if name not in best or completeness(record) > completeness(best[name]):
+            best[name] = record
+    return list(best.values())
+
+
 def import_fret_file(path: str | Path) -> FretImport:
     """Parses a FRET project export JSON (FRET's own "Export Requirements/Variables as JSON"
     format: a top-level {"requirements": [...], "variables": [...]} object) into our model."""
@@ -118,7 +137,7 @@ def import_fret_file(path: str | Path) -> FretImport:
 
     formulas = [f for r in requirements for f in (r.pt_formula, r.ft_formula) if f]
     variables = []
-    for var in data["variables"]:
+    for var in _one_record_per_name(data["variables"]):
         data_type = _normalize_type_field(var.get("dataType"))
         if data_type in _DATA_TYPE_MAP:
             var_type = _DATA_TYPE_MAP[data_type]
@@ -277,8 +296,22 @@ def save_session(fret_import: FretImport, output_path: str | Path, source_path: 
         for req in fret_import.requirements
     ]
 
-    source_vars = {v.get("variable_name"): v for v in data.get("variables", [])}
-    data["variables"] = [_variable_dict(var, project, source_vars.get(var.name)) for var in fret_import.variables]
+    # Every source record of a name (one per FRET component) is kept and patched alike --
+    # keying by name alone overwrote all but one component's record with another's.
+    source_vars: dict[str, list[dict]] = {}
+    seen_ids: set[str] = set()
+    for record in data.get("variables", []):
+        record_id = record.get("_id")
+        if record_id and record_id in seen_ids:
+            continue  # an exact repeat (written by the old save), not another component
+        if record_id:
+            seen_ids.add(record_id)
+        source_vars.setdefault(record.get("variable_name"), []).append(record)
+    data["variables"] = [
+        _variable_dict(var, project, record)
+        for var in fret_import.variables
+        for record in (source_vars.get(var.name) or [None])
+    ]
 
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)

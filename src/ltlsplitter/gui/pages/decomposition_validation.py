@@ -192,8 +192,10 @@ class DecompositionValidationPage(WizardPage):
         palette = theme_manager.palette
         lines = []
         for r in results:
-            verdict = "PASS" if r.passed else "FAIL"
-            color = palette.success if r.passed else palette.danger
+            # A tool that couldn't run or decide (missing, crashed, timed out) is an ERROR, not
+            # a FAIL -- it says nothing about the split itself.
+            verdict = "PASS" if r.passed else ("ERROR" if r.status == "error" else "FAIL")
+            color = palette.success if r.passed else (palette.text_muted if verdict == "ERROR" else palette.danger)
             text = f"{html.escape(r.tool)}: {verdict}"
             if r.details and not r.passed:
                 details = r.details if full_details else _short(r.details)

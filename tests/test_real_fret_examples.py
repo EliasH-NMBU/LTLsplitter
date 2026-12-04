@@ -43,7 +43,11 @@ def test_finite_state_machine_imports_cleanly():
 
     assert fi.project == "FSM"
     assert len(fi.requirements) == 13
-    assert len(fi.variables) == 35
+    # 35 records, 20 names: FRET declares some per component; one variable per name, from
+    # its most complete record (the "FSM" component copy with the role set).
+    assert len(fi.variables) == 20
+    senstate = next(v for v in fi.variables if v.name == "SENSTATE")
+    assert senstate.role.value == "output"
     assert len(fi.leaf_requirements()) == 13  # none of these are split -- every one is a leaf
 
 

@@ -206,3 +206,39 @@ def test_type_inference_is_not_fooled_by_biconditionals_and_implications():
 
     formulas = ["(G ((a <-> b) -> c))", "(H (b <-> a))"]
     assert {infer_variable_type(n, formulas) for n in "abc"} == {VariableType.BOOL}
+
+
+def _two_component_export(tmp_path):
+    import json
+    data = {
+        "requirements": [{"reqid": "r1", "fulltext": "", "project": "p",
+                          "semantics": {"pt": "(H (a -> b))", "ft": "(G (a -> b))", "variables": ["a", "b"]}}],
+        "variables": [
+            {"_id": "pControllera", "variable_name": "a", "component_name": "Controller", "project": "p", "dataType": "", "idType": ""},
+            {"_id": "pSystema", "variable_name": "a", "component_name": "System", "project": "p", "dataType": "", "idType": ""},
+            {"_id": "pSystemb", "variable_name": "b", "component_name": "System", "project": "p", "dataType": "", "idType": ""},
+        ],
+    }
+    path = tmp_path / "export.json"
+    path.write_text(json.dumps(data))
+    return path
+
+
+def test_a_name_declared_in_two_fret_components_is_one_variable(tmp_path):
+    fret_import = import_fret_file(_two_component_export(tmp_path))
+    assert [v.name for v in fret_import.variables] == ["a", "b"]
+
+
+def test_save_keeps_every_components_record_of_a_variable(tmp_path):
+    import json
+    from ltlsplitter.core.fret_import import save_session
+
+    source = _two_component_export(tmp_path)
+    out = tmp_path / "saved.json"
+    save_session(import_fret_file(source), out, source)
+    saved = json.loads(out.read_text())["variables"]
+    assert [(v["variable_name"], v["component_name"]) for v in saved] == [
+        ("a", "Controller"), ("a", "System"), ("b", "System")]
+
+    save_session(import_fret_file(out), out, out)  # a re-save doesn't multiply them
+    assert len(json.loads(out.read_text())["variables"]) == 3
