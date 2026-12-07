@@ -492,6 +492,38 @@ def test_accept_saves_split_as_new_file_nested_under_parent(qtbot, monkeypatch, 
     assert [s.id for s in state.active_sub_formulas()] == ["r1.1", "r1.2"]
 
 
+def test_saving_a_split_keeps_it_accepted_and_the_decision_buttons_hidden(qtbot, monkeypatch, tmp_path):
+    # Saving rebuilds the tree and re-selects the parent; that used to reset the split and bring
+    # Accept/Reject back, with the LLM's suggestion relabelled as an "LTLsplit search" result.
+    source_path = _write_fret_file(tmp_path)
+    state = ProjectState(fret_import=import_fret_file(source_path), fret_import_path=source_path)
+    page = ImportSplitPage(state)
+    qtbot.addWidget(page)
+    page.show()
+    page.on_show()
+    _select(page, "r1")
+    suggestion = SplitSuggestion(should_split=True, rationale="x", suggested_count=2)
+    state.search_results["r1"] = suggestion
+    page._show_suggestion(suggestion)
+    monkeypatch.setattr(
+        "ltlsplitter.gui.pages.import_split.decompose",
+        lambda parent_id, pt, ft, count, api_key=None, feedback=None, strength=0: [
+            SubFormula(id="r1.1", pt_formula="(H a)", ft_formula="(G a)"),
+            SubFormula(id="r1.2", pt_formula="(H b)", ft_formula="(G b)"),
+        ],
+    )
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: ("r1_split", True))
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **kw: None)
+
+    page._on_accept_clicked()
+    _wait_for_llm(qtbot, page)
+
+    assert state.split_accepted is True
+    assert not page.accept_button.isVisible()
+    assert not page.reject_button.isVisible()
+    assert "LTLsplit search" not in page.suggestion_label.text()
+
+
 def test_second_split_in_same_session_reuses_the_first_export_without_prompting(qtbot, monkeypatch, tmp_path):
     data = {
         "requirements": [

@@ -206,6 +206,7 @@ class ImportSplitPage(WizardPage):
         self.search_status_label.setWordWrap(True)
         left.addWidget(self.search_status_label)
 
+        self._shown_reqid: str | None = None  # the requirement the panel was last set up for
         self.requirement_tree = QTreeWidget()
         self.requirement_tree.setColumnCount(2)
         self.requirement_tree.setHeaderLabels(["Requirement", "Assumption"])
@@ -382,6 +383,7 @@ class ImportSplitPage(WizardPage):
         self.state.session_export_path = ""
         self._open_use_case_folder()
         self.state.selected_requirement_id = None
+        self._shown_reqid = None
         self.state.recommended_split_reqids = set()
         self.state.search_results = {}
         self.state.split_suggestion = None
@@ -532,6 +534,7 @@ class ImportSplitPage(WizardPage):
 
         if self.state.selected_requirement_id in to_delete:
             self.state.selected_requirement_id = None
+            self._shown_reqid = None
             self.state.split_suggestion = None
             self.state.split_accepted = False
             self.state.sub_formulas = []
@@ -544,7 +547,16 @@ class ImportSplitPage(WizardPage):
     def _on_requirement_selected(self, current: QTreeWidgetItem | None, _previous: QTreeWidgetItem | None) -> None:
         if current is None:
             return
-        self.state.selected_requirement_id = current.data(0, Qt.ItemDataRole.UserRole)
+        reqid = current.data(0, Qt.ItemDataRole.UserRole)
+        if reqid == self._shown_reqid:
+            # The same requirement re-selected after the tree was rebuilt (e.g. by saving a
+            # split): keep its suggestion and accepted split instead of resetting them, which
+            # brought Accept/Reject back after a split had already been accepted.
+            self.state.selected_requirement_id = reqid
+            self._refresh_formula_display()
+            return
+        self._shown_reqid = reqid
+        self.state.selected_requirement_id = reqid
         self.state.split_suggestion = None
         self.state.split_accepted = False
         self.state.sub_formulas = []

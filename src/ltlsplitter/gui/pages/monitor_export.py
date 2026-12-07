@@ -291,6 +291,8 @@ class MonitorExportPage(WizardPage):
             header_label.setToolTip("Double-click to rename")
             remove_button = compact(QPushButton("×"))
             remove_button.setFixedWidth(22)
+            # The theme's 14 px side padding left a 22 px button no room for its "×".
+            remove_button.setStyleSheet("padding: 2px 0px;")
             remove_button.setToolTip(f'Remove "{name}"')
             remove_button.clicked.connect(lambda: self._on_remove_variable_group_clicked(group_id))
             header_row.addWidget(remove_button)
