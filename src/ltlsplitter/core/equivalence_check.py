@@ -22,7 +22,7 @@ from ltlsplitter.core.models import (
     VariableType,
 )
 from ltlsplitter.core.realizability import ToolNotFoundError, _find_binary, _nuxmv_env, _smv_var_type
-from ltlsplitter.core.typed_atoms import extract_typed_comparisons
+from ltlsplitter.core.typed_atoms import extract_typed_comparisons, quote_atoms_for_spot
 
 _SUBPROCESS_TIMEOUT_SECONDS = 120
 """Default time limit for one tool's check of one formula (page 2 lets the user change it)."""
@@ -344,9 +344,7 @@ def _check_tautology_spot(formula: str, variables: list[Variable]) -> _Tautology
             "literal\"/\"variable OP variable\" comparisons -- couldn't handle: "
             f"{', '.join(leftover)}. {_TYPE_HINT}",
         )
-    quoted_formula = formula
-    for comparison in comparisons:
-        quoted_formula = quoted_formula.replace(comparison.text, f'"{comparison.text}"')
+    quoted_formula = quote_atoms_for_spot(formula, comparisons)
 
     try:
         ltlfilt = _find_binary("SPOT_LTLFILT_PATH", "ltlfilt")

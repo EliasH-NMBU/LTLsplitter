@@ -51,3 +51,24 @@ def extract_typed_comparisons(
     leftover = sorted(typed_variable_names & leftover_tokens)
 
     return list(comparisons.values()), leftover
+
+
+# Words Spot's LTL parser reads as operators or constants; every other identifier is a variable.
+_SPOT_KEYWORDS = frozenset({"X", "F", "G", "U", "R", "W", "M", "V", "xor", "true", "false", "TRUE", "FALSE"})
+
+
+def quote_atoms_for_spot(formula: str, comparisons: list[TypedComparison]) -> str:
+    """`formula` with every atomic proposition double-quoted, the form Spot reads as one opaque
+    proposition: each typed comparison ("x = 1") and each bare variable name. Bare names must be
+    quoted too: Spot splits a name that starts with an operator letter followed by an upper-case
+    letter, so "FinalState" parses as F(inalState) and "GUIConnected" as G(UIConnected), which
+    silently changed the meaning of every formula using one (found on the Ventilator)."""
+    quoted = formula
+    for comparison in comparisons:
+        quoted = quoted.replace(comparison.text, f'"{comparison.text}"')
+    parts = re.split(r'("[^"]*")', quoted)  # odd indexes are already-quoted atoms
+    for i in range(0, len(parts), 2):
+        parts[i] = _IDENTIFIER_RE.sub(
+            lambda m: m.group(0) if m.group(0) in _SPOT_KEYWORDS else f'"{m.group(0)}"', parts[i]
+        )
+    return "".join(parts)

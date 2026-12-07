@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from ltlsplitter.core.models import Variable, VariableType
 from ltlsplitter.core.realizability import ToolNotFoundError, _find_binary
-from ltlsplitter.core.typed_atoms import extract_typed_comparisons
+from ltlsplitter.core.typed_atoms import extract_typed_comparisons, quote_atoms_for_spot
 
 _SUBPROCESS_TIMEOUT_SECONDS = 30
 _FIELD_SEPARATOR = "␟"  # unlikely to ever appear in a hierarchy-class name or a number
@@ -51,8 +51,8 @@ class SpotComplexity:
 def _quote_typed_comparisons(formula: str, variables: list[Variable]) -> str:
     """Mirrors equivalence_check.py's `_check_tautology_spot` quoting exactly: Spot's LTL parser
     only accepts bare-identifier atomic propositions, but does accept a double-quoted string as
-    one opaque atomic proposition, so each "variable OP literal"/"variable OP variable"
-    comparison is quoted in place."""
+    one opaque atomic proposition, so each comparison and each bare variable name is quoted
+    (see typed_atoms.quote_atoms_for_spot)."""
     typed_names = {v.name for v in variables if v.type != VariableType.BOOL}
     comparisons, leftover = extract_typed_comparisons(formula, typed_names)
     if leftover:
@@ -61,10 +61,7 @@ def _quote_typed_comparisons(formula: str, variables: list[Variable]) -> str:
             "literal\"/\"variable OP variable\" comparisons -- couldn't handle: "
             f"{', '.join(leftover)}."
         )
-    quoted = formula
-    for comparison in comparisons:
-        quoted = quoted.replace(comparison.text, f'"{comparison.text}"')
-    return quoted
+    return quote_atoms_for_spot(formula, comparisons)
 
 
 def _run_ltlfilt_format(formula: str, fmt: str) -> str:

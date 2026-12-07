@@ -1,4 +1,4 @@
-from ltlsplitter.core.typed_atoms import TypedComparison, extract_typed_comparisons
+from ltlsplitter.core.typed_atoms import TypedComparison, extract_typed_comparisons, quote_atoms_for_spot
 
 
 def test_extract_typed_comparisons_finds_each_distinct_comparison():
@@ -79,3 +79,12 @@ def test_extract_typed_comparisons_supports_relational_operators():
         "distance != 0", "distance <= 5", "distance >= 1", "distance < 10", "distance > 2",
     ]
     assert leftover == []
+
+
+def test_quote_atoms_for_spot_quotes_every_atom_but_not_operators():
+    formula = "G ((state = 1) -> (X FinalState U (GUIConnected & TRUE)))"
+    comparisons, _ = extract_typed_comparisons(formula, {"state"})
+
+    assert quote_atoms_for_spot(formula, comparisons) == (
+        'G (("state = 1") -> (X "FinalState" U ("GUIConnected" & TRUE)))'
+    )

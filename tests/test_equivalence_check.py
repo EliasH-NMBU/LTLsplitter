@@ -528,3 +528,14 @@ def test_nuxmv_model_declares_only_the_variables_the_check_needs():
     assert model.count("  a : boolean;") == 1
     assert "c : boolean" in model and "ok := c" in model
     assert "displayO2%" not in model and "unused" not in model
+
+
+@requires_spot
+def test_spot_reads_names_starting_with_an_operator_letter_as_one_variable():
+    # Unquoted, Spot parses "FinalState" as F(inalState): the Ventilator's CONT11_1.2 then looked
+    # equivalent to all of CONT11_1, which nuXmv and SPIN correctly denied.
+    final = [Variable(name="FinalState", type=VariableType.BOOL), Variable(name="done", type=VariableType.BOOL)]
+    part = "(FinalState -> ((! ((FinalState) & (X (! FinalState)))) U done))"
+    whole = f"(G ((! ((! FinalState) & (X FinalState))) | (X ((! ((FinalState) & (X (! FinalState)))) U done)))) & {part}"
+    result = _check_tautology_spot(f"({part}) <-> ({whole})", final)
+    assert result.status == "not_tautology"
