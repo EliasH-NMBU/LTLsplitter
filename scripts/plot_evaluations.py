@@ -1,24 +1,40 @@
 """Plots for decomposition_evaluations.csv (one row per validated split, written by page 2).
 
-    .venv/bin/python scripts/plot_evaluations.py data/VALU3S_Use_Case_6/decomposition_evaluations.csv
-    .venv/bin/python scripts/plot_evaluations.py data/*/decomposition_evaluations.csv -o plots/
+    # every use case under data/, plus all of them combined in data/Congregated Results/
+    .venv/bin/python scripts/plot_evaluations.py --all data
 
-Several CSVs are pooled into one data set. Writes PNGs plus regression_summary.csv (the fitted
-numbers behind the regression plots) to --out, default a plots/ folder next to the first CSV.
+    # one or more CSVs pooled into one set of plots
+    .venv/bin/python scripts/plot_evaluations.py data/VALU3S_Use_Case_6/decomposition_evaluations.csv -o plots/
+
 Needs the plotting extra: pip install -e ".[plots]".
 
-Plots:
-  time_vs_complexity.png         total validation time against the original's complexity,
-                                 green/circle = all checks passed, red/cross = failed.
-  time_per_tool_regression.png   each model checker's time (soundness + semantic spread)
-                                 against the complexity of the form it checks (nuXmv: pt,
-                                 Spot/SPIN: ft), with a linear and an exponential fit.
-  time_breakdown.png             mean seconds per tool, split into soundness / semantic spread.
-  complexity_drop_averages.png   original vs mean sub-part vs sum of sub-parts,
-                                 averaged over all rows, one panel per metric.
-  complexity_drop_per_requirement.png   original and each part, per requirement.
+How rows are read
+  - A requirement validated more than once counts once: its latest row.
+  - Outcome of a validation: passed (every check of every tool PASS), failed (some check FAIL:
+    the split is wrong), inconclusive (no FAIL, but some tool couldn't decide -- timed out or
+    errored). Inconclusive is not a failure of the split.
+  - Per tool, a validation is "decided" (all its checks PASS/FAIL), "timed out" (hit the
+    tool's time limit: the time is a lower bound, not a measurement) or "tool error" (the tool
+    couldn't run on the formula, e.g. SPIN can't parse bounded operators like G[0,700]; the
+    time says nothing). Regression fits use decided runs only.
+  - Complexity is the original requirement's AST size of the form each tool checks: nuXmv the
+    pt form, Spot and SPIN the ft form (--metric operator switches to the operator score).
 
-Rows written before the timing columns existed are left out of the time plots only."""
+Per use case (plots/ next to each CSV), and pooled (data/Congregated Results/):
+  time_vs_complexity.png        total validation time vs complexity, by outcome
+  time_per_tool_regression.png  each tool's time vs complexity, log scale, with linear and
+                                exponential fits over decided runs
+  tool_outcomes.png             per tool: decided / timed out / tool error
+  time_breakdown.png            mean seconds per tool, soundness vs semantic spread
+  complexity_drop_averages.png  original vs mean sub-part vs sum of sub-parts
+  complexity_drop_per_requirement.png   original and each part, per requirement
+  regression_summary.csv        the fitted numbers
+Pooled only:
+  outcomes_per_use_case.png     passed / failed / inconclusive per use case
+  complexity_per_use_case.png   distribution of original AST size per use case
+  complexity_drop_per_use_case.png   mean original vs mean sub-part, per use case
+  timeouts_vs_complexity.png    share of validations where each tool timed out, by complexity
+  use_case_summary.csv          one line of key numbers per use case"""
 
 from __future__ import annotations
 
@@ -35,14 +51,25 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
 # Reference palette (light mode). Tools take categorical slots 1-3, which validate all-pairs
-# (scatter-safe). Pass/fail use the status good/critical steps; red/green is not CVD-safe
-# (deutan dE 4.0), so failures also get a different marker shape.
+# (scatter-safe). Outcomes use the status steps; red/green is not CVD-safe on its own (deutan
+# dE 4.0), so every outcome also has its own marker shape and a text label in the legend.
 INK, INK_2, GRID = "#191919", "#666666", "#e7e7e7"
-TOOL_COLORS = {"nuXmv": "#257de0", "Spot": "#f47230", "SPIN": "#00b894"}
-SERIES = ["#257de0", "#f47230", "#00b894", "#f2a600"]
-PASS_COLOR, FAIL_COLOR = "#0aac23", "#dc3c3d"
 TOOLS = ("nuXmv", "Spot", "SPIN")
+TOOL_COLORS = {"nuXmv": "#257de0", "Spot": "#f47230", "SPIN": "#00b894"}
 TOOL_FORM = {"nuXmv": "pt", "Spot": "ft", "SPIN": "ft"}
+SERIES = ["#257de0", "#f47230", "#00b894", "#f2a600"]
+OUTCOMES = {  # key: (label, color, marker)
+    "passed": ("All checks passed", "#0aac23", "o"),
+    "failed": ("Failed (split is wrong)", "#dc3c3d", "X"),
+    "inconclusive": ("Inconclusive (a tool timed out or errored)", "#9c9c9c", "^"),
+}
+TOOL_STATES = {  # key: (label, color)
+    "decided": ("Decided", "#0aac23"),
+    "timeout": ("Timed out", "#f18a59"),
+    "error": ("Tool error", "#9c9c9c"),
+}
+COMBINED_DIR = "Congregated Results"
+MIN_SECONDS = 1e-3  # log axes: a fast-path 0.0 s is drawn at 1 ms
 
 plt.rcParams.update({
     "font.size": 10, "axes.edgecolor": GRID, "axes.labelcolor": INK_2, "axes.titlecolor": INK,
@@ -67,14 +94,44 @@ def _nums(cell: str | None) -> list[float | None]:
     return [_num(v) for v in (cell or "").split()]
 
 
+def _statuses(row: dict, tool: str) -> list[str]:
+    cells = [row.get(f"soundness_{tool.lower()}", ""), row.get(f"semantic_spread_{tool.lower()}", "")]
+    return [c.split(" ")[0].strip().upper() for c in cells if c and c.strip()]
+
+
+def _classify(row: dict) -> None:
+    timeouts = (row.get("timeouts") or "").split()
+    for tool in TOOLS:
+        statuses = _statuses(row, tool)
+        if any(t.endswith(f":{tool}") for t in timeouts):
+            row[f"state_{tool}"] = "timeout"
+        elif any(s not in ("PASS", "FAIL") for s in statuses) or not statuses:
+            row[f"state_{tool}"] = "error"
+        else:
+            row[f"state_{tool}"] = "decided"
+    every = [s for tool in TOOLS for s in _statuses(row, tool)]
+    if (row.get("all_checks_passed") or "").strip() == "True":
+        row["outcome"] = "passed"
+    elif "FAIL" in every:
+        row["outcome"] = "failed"
+    else:
+        row["outcome"] = "inconclusive"
+
+
 def load(paths: list[Path]) -> list[dict]:
-    rows = []
+    """Rows of every CSV, the latest per (use case, requirement), classified."""
+    latest: dict[tuple[str, str], dict] = {}
     for path in paths:
         with path.open(newline="") as handle:
             for row in csv.DictReader(handle):
                 row["requirement_id"] = " ".join((row.get("requirement_id") or "").split())
-                row["passed"] = (row.get("all_checks_passed") or "").strip() == "True"
-                rows.append(row)
+                row["use_case"] = row.get("use_case") or path.parent.name
+                key = (row["use_case"], row["requirement_id"])
+                if key not in latest or row.get("timestamp", "") >= latest[key].get("timestamp", ""):
+                    latest[key] = row
+    rows = list(latest.values())
+    for row in rows:
+        _classify(row)
     return rows
 
 
@@ -98,6 +155,12 @@ def tool_seconds(row: dict, tool: str) -> float | None:
     return sound + (spread or 0.0)
 
 
+def timeout_limit(rows: list[dict], tool: str) -> float | None:
+    limits = [_num(r.get(f"timeout_seconds_{tool.lower()}") or r.get("timeout_seconds")) for r in rows]
+    limits = [x for x in limits if x is not None]
+    return max(limits) if limits else None
+
+
 # -- regression ----------------------------------------------------------------------------
 
 def _r2(y: np.ndarray, fitted: np.ndarray) -> float | None:
@@ -118,51 +181,71 @@ def fit(x: list[float], y: list[float]) -> dict:
     out["linear"] = {"a": a, "b": b, "r2": _r2(ya, a + b * xa)}
     positive = ya > 0
     if positive.sum() >= 3 and len(set(xa[positive])) >= 2:
-        bl, al = np.polyfit(xa[positive], np.log(ya[positive]), 1)
-        fitted = np.exp(al) * np.exp(bl * xa[positive])
+        logy = np.log(ya[positive])
+        bl, al = np.polyfit(xa[positive], logy, 1)
+        # R^2 of the exponential model is measured on log time -- the scale it was fitted on
+        # (on raw seconds a few large times dominate and R^2 can go below zero).
         out["exponential"] = {
-            "a": float(np.exp(al)), "b": bl, "r2": _r2(ya[positive], fitted),
+            "a": float(np.exp(al)), "b": bl, "r2": _r2(logy, al + bl * xa[positive]),
             "doubling": (math.log(2) / bl) if bl > 0 else None, "n": int(positive.sum()),
         }
     return out
 
 
-def _fit_caption(f: dict) -> str:
-    parts = [f"n={f['n']}, {f['distinct_x']} distinct x"]
+def _fit_caption(f: dict, excluded: str = "") -> str:
+    parts = [f"fit on n={f['n']} decided, {f['distinct_x']} distinct x"]
+    if excluded:
+        parts.append(excluded)
     if f["linear"]:
         r2 = f["linear"]["r2"]
         parts.append(f"linear R²={r2:.2f}" if r2 is not None else "linear R²=n/a")
     if f["exponential"]:
         e = f["exponential"]
-        r2 = f"{e['r2']:.2f}" if e["r2"] is not None else "n/a"
-        dbl = f", doubles every {e['doubling']:.1f}" if e["doubling"] else ""
-        parts.append(f"exp R²={r2}{dbl}")
+        r2 = e["r2"]
+        if r2 is None or r2 < 0.1:
+            parts.append(f"exp R²={'n/a' if r2 is None else f'{r2:.2f}'} (on log time): no clear trend")
+        else:
+            dbl = f", time doubles every {e['doubling']:.0f} nodes" if e["doubling"] else ""
+            parts.append(f"exp R²={r2:.2f} (on log time){dbl}")
     if f["distinct_x"] == 2:
         parts.append("only 2 x levels: fit = line through 2 group means")
+    if f["n"] < 3 or f["distinct_x"] < 2:
+        parts.append("too few points for a fit")
     return "\n".join(parts)
 
 
 def _draw_fits(ax, f: dict, x: list[float], color: str) -> None:
     if not f["linear"]:
         return
-    xs = np.linspace(min(x), max(x), 100)
-    lin = f["linear"]
-    ax.plot(xs, lin["a"] + lin["b"] * xs, color=color, linestyle="--", linewidth=1.5, label="linear fit")
+    xs = np.linspace(min(x), max(x), 200)
+    # Only the exponential model is drawn: on the log time axes it is a straight line, while a
+    # linear fit bends and dives toward zero there. The linear R² stays in the caption.
     if f["exponential"]:
         e = f["exponential"]
-        ax.plot(xs, e["a"] * np.exp(e["b"] * xs), color=color, linewidth=1.5, label="exponential fit")
+        ax.plot(xs, e["a"] * np.exp(e["b"] * xs), color=color, linewidth=1.5)
 
 
 def _jitter(x: list[float], spread: float) -> np.ndarray:
-    """Spreads points that share an x value sideways (seeded, so plots are reproducible) --
-    many rows have identical complexity and would otherwise draw on top of each other."""
+    """Spreads points that share an x value sideways (seeded, so plots are reproducible)."""
     rng = np.random.default_rng(0)
     return np.asarray(x, float) + rng.uniform(-spread, spread, len(x))
 
 
-# -- plots ---------------------------------------------------------------------------------
+def _plain_log_axis(axis) -> None:
+    from matplotlib.ticker import LogLocator, NullFormatter, ScalarFormatter
+    axis.set_major_locator(LogLocator(base=10, subs=(1.0, 2.0, 5.0)))
+    axis.set_major_formatter(ScalarFormatter())
+    axis.set_minor_formatter(NullFormatter())
 
-def plot_time_vs_complexity(rows, metric, form, out: Path) -> dict | None:
+
+def _save(fig, out: Path, name: str) -> None:
+    fig.savefig(out / name, dpi=200)
+    plt.close(fig)
+
+
+# -- time plots ----------------------------------------------------------------------------
+
+def plot_time_vs_complexity(rows, metric, form, out: Path, title_suffix: str = "") -> dict | None:
     col = complexity_column(metric, form)
     data = [(_num(r.get(col)), _num(r["evaluation_seconds"]), r) for r in timed(rows)]
     data = [(x, y, r) for x, y, r in data if x is not None]
@@ -170,79 +253,117 @@ def plot_time_vs_complexity(rows, metric, form, out: Path) -> dict | None:
         return None
     xs = [d[0] for d in data]
     span = (max(xs) - min(xs)) or 1.0
-    jx = _jitter(xs, span * 0.015)
+    jx = _jitter(xs, span * 0.012)
 
-    fig, ax = plt.subplots(figsize=(7.5, 4.8))
-    f = fit(xs, [d[1] for d in data])
-    _draw_fits(ax, f, xs, INK_2)
-    for passed, color, marker, label in ((True, PASS_COLOR, "o", "All checks passed"),
-                                         (False, FAIL_COLOR, "X", "Failed")):
-        idx = [i for i, d in enumerate(data) if d[2]["passed"] == passed]
+    # Total time is only a measurement when no tool was cut off.
+    clean = [(x, y) for x, y, r in data if not (r.get("timeouts") or "").strip() and y > 0]
+    f = fit([c[0] for c in clean], [c[1] for c in clean])
+
+    fig, ax = plt.subplots(figsize=(8, 5))
+    _draw_fits(ax, f, [c[0] for c in clean] or xs, INK_2)
+    for key, (label, color, marker) in OUTCOMES.items():
+        idx = [i for i, d in enumerate(data) if d[2]["outcome"] == key]
         if idx:
-            ax.scatter(jx[idx], [data[i][1] for i in idx], s=70, color=color, marker=marker,
-                       edgecolor="white", linewidth=1.5, zorder=3, label=f"{label} ({len(idx)})")
-    for i, (_, y, r) in enumerate(data):
-        if (r.get("timeouts") or "").strip():
-            ax.annotate("timeout", (jx[i], y), xytext=(6, 6), textcoords="offset points", color=INK, fontsize=8)
+            ax.scatter(jx[idx], [max(data[i][1], MIN_SECONDS) for i in idx], s=60, color=color, marker=marker,
+                       edgecolor="white", linewidth=1.2, zorder=3, label=f"{label} ({len(idx)})")
+    ax.set_yscale("log")
     ax.set_xlabel(f"Original requirement complexity: {metric_label(metric, form)}")
-    ax.set_ylabel("Validation time (s)")
-    ax.set_title("Time to validate a decomposition vs. complexity of the original", loc="left")
-    ax.set_ylim(bottom=0)
-    ax.text(0.99, 0.02, _fit_caption(f), transform=ax.transAxes, ha="right", va="bottom", fontsize=8, color=INK_2)
-    ax.legend(loc="upper left", fontsize=9)
+    ax.set_ylabel("Validation time, all tools (s, log scale)")
+    ax.set_title(f"Time to validate a decomposition vs. complexity{title_suffix}", loc="left", pad=48)
+    excluded = len(data) - len(clean)
+    handles, labels = ax.get_legend_handles_labels()
+    handles += [plt.Line2D([], [], color=INK_2)]
+    labels += ["exponential fit (runs without a timeout)"]
+    ax.legend(handles, labels, loc="lower left", bbox_to_anchor=(0, 1.0), ncol=2, fontsize=8)
+    ax.text(0.99, 0.02, _fit_caption(f, f"{excluded} with a timeout left out of the fit" if excluded else ""),
+            transform=ax.transAxes, ha="right", va="bottom", fontsize=8, color=INK_2)
     fig.tight_layout()
-    fig.savefig(out / "time_vs_complexity.png", dpi=200)
-    plt.close(fig)
+    _save(fig, out, "time_vs_complexity.png")
     return f
 
 
-def plot_tool_regression(rows, metric, out: Path) -> dict[str, dict]:
+def plot_tool_regression(rows, metric, out: Path, title_suffix: str = "") -> dict[str, dict]:
     fits = {}
-    fig, axes = plt.subplots(1, 3, figsize=(12, 4.4))
+    fig, axes = plt.subplots(1, 3, figsize=(13, 4.8))
+    rows = timed(rows)
     for ax, tool in zip(axes, TOOLS):
         form = TOOL_FORM[tool]
         col = complexity_column(metric, form)
-        pts = [(_num(r.get(col)), tool_seconds(r, tool), r["passed"]) for r in timed(rows)]
+        pts = [(_num(r.get(col)), tool_seconds(r, tool), r[f"state_{tool}"]) for r in rows]
         pts = [p for p in pts if p[0] is not None and p[1] is not None]
         ax.set_title(f"{tool} (checks the {form} form)", loc="left")
         ax.set_xlabel(f"Original {metric_label(metric, form)}")
         if not pts:
             ax.text(0.5, 0.5, "no timed rows", transform=ax.transAxes, ha="center", color=INK_2)
             continue
-        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
-        f = fits[tool] = fit(xs, ys)
-        _draw_fits(ax, f, xs, TOOL_COLORS[tool])
-        span = (max(xs) - min(xs)) or 1.0
-        jx = _jitter(xs, span * 0.015)
-        for passed, marker in ((True, "o"), (False, "X")):
-            idx = [i for i, p in enumerate(pts) if p[2] == passed]
+        decided = [(x, y) for x, y, s in pts if s == "decided" and y > 0]
+        f = fits[tool] = fit([d[0] for d in decided], [d[1] for d in decided])
+        _draw_fits(ax, f, [d[0] for d in decided] or [p[0] for p in pts], TOOL_COLORS[tool])
+        xs = [p[0] for p in pts]
+        jx = _jitter(xs, ((max(xs) - min(xs)) or 1.0) * 0.012)
+        for state, marker, face in (("decided", "o", TOOL_COLORS[tool]), ("timeout", "^", "white")):
+            idx = [i for i, p in enumerate(pts) if p[2] == state]
             if idx:
-                ax.scatter(jx[idx], [ys[i] for i in idx], s=60, marker=marker, color=TOOL_COLORS[tool],
-                           edgecolor="white", linewidth=1.5, zorder=3)
-        ax.text(0.02, 0.98, _fit_caption(f), transform=ax.transAxes, ha="left", va="top", fontsize=8, color=INK_2)
-        # Own y scale per tool: their times differ by orders of magnitude. Headroom for the caption.
-        ax.set_ylim(0, max(ys) * 1.6 or 1)
-    axes[0].set_ylabel("Seconds (soundness + semantic spread)")
-    handles = [plt.Line2D([], [], color=INK_2, linestyle="--", label="linear fit"),
-               plt.Line2D([], [], color=INK_2, label="exponential fit"),
-               plt.Line2D([], [], color=INK_2, marker="o", linestyle="", label="passed"),
-               plt.Line2D([], [], color=INK_2, marker="X", linestyle="", label="failed")]
-    fig.legend(handles=handles, loc="upper right", ncol=4, fontsize=9)
-    fig.suptitle("Model-checker time vs. complexity, per tool (note: each panel has its own y scale)",
-                 x=0.01, ha="left", color=INK, fontsize=12)
-    fig.tight_layout(rect=(0, 0, 1, 0.95))
-    fig.savefig(out / "time_per_tool_regression.png", dpi=200)
-    plt.close(fig)
+                ax.scatter(jx[idx], [max(pts[i][1], MIN_SECONDS) for i in idx], s=55, marker=marker,
+                           facecolor=face, edgecolor=TOOL_COLORS[tool], linewidth=1.5, zorder=3)
+        limit = timeout_limit(rows, tool)
+        if limit:
+            ax.axhline(limit, color=INK_2, linestyle=":", linewidth=1)
+            ax.text(ax.get_xlim()[0], limit, f" limit {limit:g} s per check", va="bottom", fontsize=7, color=INK_2)
+        n_timeout = sum(p[2] == "timeout" for p in pts)
+        n_error = sum(p[2] == "error" for p in pts)
+        excluded = ", ".join(x for x in (f"{n_timeout} timed out" if n_timeout else "",
+                                         f"{n_error} tool error (not drawn)" if n_error else "") if x)
+        ax.text(0.02, 0.98, _fit_caption(f, excluded), transform=ax.transAxes, ha="left", va="top",
+                fontsize=7.5, color=INK_2)
+        ax.set_yscale("log")
+        ymin = min(max(p[1], MIN_SECONDS) for p in pts if p[2] != "error") if any(p[2] != "error" for p in pts) else MIN_SECONDS
+        ax.set_ylim(ymin / 2, max(max(p[1] for p in pts), limit or 0) * 40)
+    axes[0].set_ylabel("Seconds, soundness + semantic spread (log)")
+    handles = [plt.Line2D([], [], color=INK_2, label="exponential fit (decided runs)"),
+               plt.Line2D([], [], color=INK_2, marker="o", linestyle="", label="decided"),
+               plt.Line2D([], [], color=INK_2, marker="^", markerfacecolor="white", linestyle="",
+                          label="timed out (time is a lower bound)")]
+    fig.legend(handles=handles, loc="upper right", ncol=3, fontsize=8)
+    fig.suptitle(f"Model-checker time vs. complexity, per tool{title_suffix}", x=0.01, ha="left",
+                 color=INK, fontsize=12)
+    fig.tight_layout(rect=(0, 0, 1, 0.93))
+    _save(fig, out, "time_per_tool_regression.png")
     return fits
 
 
-def plot_time_breakdown(rows, out: Path) -> None:
+def plot_tool_outcomes(rows, out: Path, title_suffix: str = "") -> None:
+    rows = timed(rows)
+    if not rows:
+        return
+    fig, ax = plt.subplots(figsize=(8, 3.2))
+    y = np.arange(len(TOOLS))
+    left = np.zeros(len(TOOLS))
+    for state, (label, color) in TOOL_STATES.items():
+        counts = np.array([sum(r[f"state_{t}"] == state for r in rows) for t in TOOLS], float)
+        ax.barh(y, counts, left=left, color=color, height=0.55, edgecolor="white", linewidth=2, label=label)
+        for i, c in enumerate(counts):
+            if c:
+                ax.text(left[i] + c / 2, i, f"{int(c)}", ha="center", va="center", fontsize=9,
+                        color="#0b0b0b" if state == "timeout" else "white")
+        left += counts
+    ax.set_yticks(y, TOOLS)
+    ax.invert_yaxis()
+    ax.grid(axis="y", visible=False)
+    ax.set_xlabel(f"Validations (n={len(rows)})")
+    ax.legend(loc="lower left", bbox_to_anchor=(0, 1.02), ncol=3, fontsize=9)
+    ax.set_title(f"Could each tool decide?{title_suffix}", loc="left", pad=28)
+    fig.tight_layout()
+    _save(fig, out, "tool_outcomes.png")
+
+
+def plot_time_breakdown(rows, out: Path, title_suffix: str = "") -> None:
     rows = timed(rows)
     if not rows:
         return
     sound = [np.mean([_num(r.get(f"soundness_seconds_{t.lower()}")) or 0 for r in rows]) for t in TOOLS]
     spread = [np.mean([_num(r.get(f"semantic_spread_seconds_{t.lower()}")) or 0 for r in rows]) for t in TOOLS]
-    fig, ax = plt.subplots(figsize=(7.5, 3.2))
+    fig, ax = plt.subplots(figsize=(8, 3.2))
     y = np.arange(len(TOOLS))
     ax.barh(y, sound, color=SERIES[0], height=0.55, label="Soundness", edgecolor="white", linewidth=2)
     ax.barh(y, spread, left=sound, color=SERIES[1], height=0.55, label="Semantic spread (all parts)",
@@ -252,15 +373,15 @@ def plot_time_breakdown(rows, out: Path) -> None:
     ax.set_yticks(y, TOOLS)
     ax.invert_yaxis()
     ax.grid(axis="y", visible=False)
-    ax.set_xlabel(f"Mean seconds per validation (n={len(rows)})")
-    ax.set_title("Where the validation time goes", loc="left")
+    ax.set_xlabel(f"Mean seconds per validation, timeouts included at their limit (n={len(rows)})")
     ax.set_xlim(right=max(a + b for a, b in zip(sound, spread)) * 1.2 or 1)
-    ax.legend(loc="lower left", bbox_to_anchor=(0, 1.08), ncol=2, fontsize=9)
-    ax.set_title("Where the validation time goes", loc="left", pad=30)
+    ax.legend(loc="lower left", bbox_to_anchor=(0, 1.02), ncol=2, fontsize=9)
+    ax.set_title(f"Where the validation time goes{title_suffix}", loc="left", pad=28)
     fig.tight_layout()
-    fig.savefig(out / "time_breakdown.png", dpi=200)
-    plt.close(fig)
+    _save(fig, out, "time_breakdown.png")
 
+
+# -- complexity plots ----------------------------------------------------------------------
 
 _DROP_METRICS = [
     ("Operator score (pt)", "original_complexity_pt", None, "pt"),
@@ -287,7 +408,7 @@ def _drop_values(row, original_col, parts_col, operator_form):
     return None if any(v is None for v in vals) else vals
 
 
-def plot_complexity_drop_averages(rows, out: Path) -> None:
+def plot_complexity_drop_averages(rows, out: Path, title_suffix: str = "") -> None:
     labels = ["Original", "Mean\nsub-part", "Sum of\nsub-parts"]
     fig, axes = plt.subplots(2, 3, figsize=(12, 6.4))
     for ax, (title, orig, parts, op_form) in zip(axes.flat, _DROP_METRICS):
@@ -309,16 +430,17 @@ def plot_complexity_drop_averages(rows, out: Path) -> None:
                 ha="right", va="top", fontsize=8, color=INK_2)
         ax.set_ylim(top=max(means) * 1.3)
         ax.tick_params(axis="x", labelsize=8)
-    fig.suptitle("Complexity before and after decomposition (averages over all splits)", x=0.01, ha="left",
-                 color=INK, fontsize=12)
+    fig.suptitle(f"Complexity before and after decomposition (averages over all splits){title_suffix}",
+                 x=0.01, ha="left", color=INK, fontsize=12)
     fig.tight_layout(rect=(0, 0, 1, 0.96))
-    fig.savefig(out / "complexity_drop_averages.png", dpi=200)
-    plt.close(fig)
+    _save(fig, out, "complexity_drop_averages.png")
 
 
-def plot_complexity_drop_per_requirement(rows, out: Path) -> None:
-    fig, axes = plt.subplots(1, 2, figsize=(11, 0.45 * max(len(rows), 4) + 1.6), sharey=True)
-    ids = [r["requirement_id"] for r in rows]
+def plot_complexity_drop_per_requirement(rows, out: Path, title_suffix: str = "") -> None:
+    rows = sorted(rows, key=lambda r: (r["use_case"], -(_num(r.get("original_ast_size_ft")) or 0)))
+    multi = len({r["use_case"] for r in rows}) > 1
+    ids = [f"{r['use_case']}: {r['requirement_id']}" if multi else r["requirement_id"] for r in rows]
+    fig, axes = plt.subplots(1, 2, figsize=(12, 0.3 * max(len(rows), 6) + 1.8), sharey=True)
     y = np.arange(len(rows))
     for ax, form in zip(axes, ("pt", "ft")):
         for i, r in enumerate(rows):
@@ -327,27 +449,156 @@ def plot_complexity_drop_per_requirement(rows, out: Path) -> None:
             if original is None or not parts:
                 continue
             ax.plot([min(parts + [original]), max(parts + [original])], [i, i], color=GRID, linewidth=2, zorder=1)
-            ax.scatter(parts, [i] * len(parts), s=55, color=SERIES[1], edgecolor="white", linewidth=1.5, zorder=3,
-                       label="Part" if i == 0 else None)
-            ax.scatter([original], [i], s=70, color=SERIES[0], edgecolor="white", linewidth=1.5, zorder=4,
+            # Parts of equal size share a dot; "×n" says how many.
+            for value in sorted(set(parts)):
+                count = parts.count(value)
+                ax.scatter([value], [i], s=40, color=SERIES[1], edgecolor="white", linewidth=1.2, zorder=3,
+                           label="Sub-part" if i == 0 and value == min(parts) else None)
+                if count > 1:
+                    ax.annotate(f"×{count}", (value, i), xytext=(0, 5), textcoords="offset points",
+                                ha="center", fontsize=6, color=INK_2)
+            ax.scatter([original], [i], s=50, color=SERIES[0], edgecolor="white", linewidth=1.2, zorder=4,
                        label="Original" if i == 0 else None)
         ax.set_title(f"AST size ({form})", loc="left")
         ax.set_xlabel("Nodes in the syntax tree")
         ax.grid(axis="y", visible=False)
         ax.set_xlim(left=0)
-    axes[0].set_yticks(y, ids, fontsize=8)
+    axes[0].set_yticks(y, ids, fontsize=7 if len(rows) > 30 else 8)
     axes[0].invert_yaxis()
-    axes[1].legend(loc="lower right", bbox_to_anchor=(1, 1.04), ncol=2, fontsize=9)
-    fig.suptitle("Original vs. each part, per split requirement", x=0.01, ha="left", color=INK, fontsize=12)
-    fig.tight_layout(rect=(0, 0, 1, 0.97))
-    fig.savefig(out / "complexity_drop_per_requirement.png", dpi=200)
-    plt.close(fig)
+    axes[1].legend(loc="lower right", bbox_to_anchor=(1, 1.0), ncol=2, fontsize=9)
+    fig.suptitle(f"Original vs. each sub-part, per split requirement{title_suffix}", x=0.01, ha="left",
+                 color=INK, fontsize=12)
+    fig.tight_layout(rect=(0, 0, 1, 0.985 if len(rows) > 30 else 0.96))
+    _save(fig, out, "complexity_drop_per_requirement.png")
 
+
+# -- pooled-only plots ---------------------------------------------------------------------
+
+def _use_cases(rows) -> list[str]:
+    return sorted({r["use_case"] for r in rows})
+
+
+def plot_outcomes_per_use_case(rows, out: Path) -> None:
+    cases = _use_cases(rows)
+    fig, ax = plt.subplots(figsize=(9, 0.55 * len(cases) + 1.8))
+    y = np.arange(len(cases))
+    left = np.zeros(len(cases))
+    for key, (label, color, _marker) in OUTCOMES.items():
+        counts = np.array([sum(r["use_case"] == c and r["outcome"] == key for r in rows) for c in cases], float)
+        ax.barh(y, counts, left=left, color=color, height=0.6, edgecolor="white", linewidth=2, label=label)
+        for i, n in enumerate(counts):
+            if n:
+                ax.text(left[i] + n / 2, i, f"{int(n)}", ha="center", va="center", fontsize=9, color="white")
+        left += counts
+    for i, total in enumerate(left):
+        ax.text(total, i, f"  n={int(total)}", va="center", fontsize=8, color=INK_2)
+    ax.set_yticks(y, cases)
+    ax.invert_yaxis()
+    ax.grid(axis="y", visible=False)
+    ax.set_xlim(right=max(left) * 1.12)
+    ax.set_xlabel("Validated splits")
+    ax.legend(loc="lower left", bbox_to_anchor=(0, 1.02), ncol=3, fontsize=8)
+    ax.set_title("Validation outcome per use case", loc="left", pad=28)
+    fig.tight_layout()
+    _save(fig, out, "outcomes_per_use_case.png")
+
+
+def plot_complexity_per_use_case(rows, out: Path) -> None:
+    cases = _use_cases(rows)
+    fig, axes = plt.subplots(1, 2, figsize=(12, 0.55 * len(cases) + 1.8), sharey=True)
+    for ax, form in zip(axes, ("pt", "ft")):
+        for i, case in enumerate(cases):
+            vals = [v for r in rows if r["use_case"] == case and (v := _num(r.get(f"original_ast_size_{form}"))) is not None]
+            if not vals:
+                continue
+            jy = i + np.random.default_rng(i).uniform(-0.18, 0.18, len(vals))
+            ax.scatter(vals, jy, s=22, color=SERIES[0], alpha=0.75, edgecolor="white", linewidth=0.6, zorder=3)
+            ax.plot([np.median(vals)] * 2, [i - 0.3, i + 0.3], color=INK, linewidth=2, zorder=4)
+        ax.set_xscale("log")
+        _plain_log_axis(ax.xaxis)
+        ax.set_title(f"Original AST size ({form})", loc="left")
+        ax.set_xlabel("Nodes in the syntax tree (log scale)")
+        ax.grid(axis="y", visible=False)
+    axes[0].set_yticks(np.arange(len(cases)), cases)
+    axes[0].invert_yaxis()
+    fig.suptitle("How complex the split requirements are, per use case (one dot per requirement, bar = median)",
+                 x=0.01, ha="left", color=INK, fontsize=12)
+    fig.tight_layout(rect=(0, 0, 1, 0.93))
+    _save(fig, out, "complexity_per_use_case.png")
+
+
+def plot_complexity_drop_per_use_case(rows, out: Path) -> None:
+    cases = _use_cases(rows)
+    fig, axes = plt.subplots(1, 2, figsize=(12, 0.55 * len(cases) + 1.8), sharey=True)
+    for ax, form in zip(axes, ("pt", "ft")):
+        for i, case in enumerate(cases):
+            vals = [v for r in rows if r["use_case"] == case
+                    and (v := _drop_values(r, f"original_ast_size_{form}", f"decomp_ast_sizes_{form}", None))]
+            if not vals:
+                continue
+            orig, mean_part = np.mean([v[0] for v in vals]), np.mean([v[1] for v in vals])
+            ax.plot([mean_part, orig], [i, i], color=GRID, linewidth=3, zorder=1)
+            ax.scatter([orig], [i], s=60, color=SERIES[0], edgecolor="white", linewidth=1.2, zorder=3,
+                       label="Original (mean)" if i == 0 else None)
+            ax.scatter([mean_part], [i], s=60, color=SERIES[1], edgecolor="white", linewidth=1.2, zorder=3,
+                       label="Sub-part (mean)" if i == 0 else None)
+            ax.annotate(f"{(mean_part - orig) / orig * 100:+.0f}%", (orig, i), xytext=(8, 0),
+                        textcoords="offset points", va="center", fontsize=8, color=INK)
+        ax.set_xscale("log")
+        _plain_log_axis(ax.xaxis)
+        ax.set_title(f"AST size ({form})", loc="left")
+        ax.set_xlabel("Nodes in the syntax tree (log scale)")
+        ax.grid(axis="y", visible=False)
+    axes[0].set_yticks(np.arange(len(cases)), cases)
+    axes[0].invert_yaxis()
+    axes[1].legend(loc="lower right", bbox_to_anchor=(1, 1.0), ncol=2, fontsize=9)
+    fig.suptitle("Complexity drop from original to sub-part, per use case", x=0.01, ha="left", color=INK, fontsize=12)
+    fig.tight_layout(rect=(0, 0, 1, 0.93))
+    _save(fig, out, "complexity_drop_per_use_case.png")
+
+
+def plot_timeouts_vs_complexity(rows, out: Path, metric: str) -> None:
+    """Share of validations in which each tool hit its time limit, per complexity band --
+    where checking stops being feasible. Bands are quantiles of the pooled sizes, so each
+    holds about the same number of requirements."""
+    rows = timed(rows)
+    fig, ax = plt.subplots(figsize=(8, 4.6))
+    for tool in TOOLS:
+        col = complexity_column(metric, TOOL_FORM[tool])
+        pts = [(x, r[f"state_{tool}"] == "timeout") for r in rows if (x := _num(r.get(col))) is not None
+               and r[f"state_{tool}"] != "error"]
+        if len(pts) < 4:
+            continue
+        xs = np.array([p[0] for p in pts])
+        edges = np.unique(np.quantile(xs, np.linspace(0, 1, 6)))
+        centers, shares, ns = [], [], []
+        for lo, hi in zip(edges[:-1], edges[1:]):
+            inside = [t for x, t in pts if lo <= x <= hi] if hi == edges[-1] else [t for x, t in pts if lo <= x < hi]
+            if inside:
+                centers.append(np.median([x for x, _ in pts if lo <= x <= hi]))
+                shares.append(100 * sum(inside) / len(inside))
+                ns.append(len(inside))
+        ax.plot(centers, shares, color=TOOL_COLORS[tool], marker="o", markersize=7, label=f"{tool} ({TOOL_FORM[tool]})")
+    ax.set_xscale("log")
+    _plain_log_axis(ax.xaxis)
+    ax.set_ylim(-3, 103)
+    ax.set_xlabel(f"Original {'operator score' if metric == 'operator' else 'AST size'} of the form the tool checks "
+                  "(median of each band, log scale)")
+    ax.set_ylabel("Validations that timed out (%)")
+    ax.set_title("Where model checking stops finishing in time", loc="left")
+    ax.legend(loc="upper left", fontsize=9)
+    ax.text(0.99, 0.98, "5 equal-count complexity bands per tool; tool errors left out",
+            transform=ax.transAxes, ha="right", va="top", fontsize=8, color=INK_2)
+    fig.tight_layout()
+    _save(fig, out, "timeouts_vs_complexity.png")
+
+
+# -- tables --------------------------------------------------------------------------------
 
 def write_summary(out: Path, overall: dict | None, per_tool: dict[str, dict], metric: str, form: str) -> None:
     with (out / "regression_summary.csv").open("w", newline="") as handle:
         w = csv.writer(handle)
-        w.writerow(["series", "x", "n", "distinct_x", "linear_a", "linear_b", "linear_r2",
+        w.writerow(["series", "x", "n_decided", "distinct_x", "linear_a", "linear_b", "linear_r2",
                     "exp_a", "exp_b", "exp_r2", "exp_doubling_x"])
         series = ([("total", metric_label(metric, form), overall)] if overall else []) + [
             (tool, metric_label(metric, TOOL_FORM[tool]), f) for tool, f in per_tool.items()]
@@ -357,30 +608,89 @@ def write_summary(out: Path, overall: dict | None, per_tool: dict[str, dict], me
                         exp.get("a"), exp.get("b"), exp.get("r2"), exp.get("doubling")])
 
 
+def write_use_case_summary(rows, out: Path) -> None:
+    with (out / "use_case_summary.csv").open("w", newline="") as handle:
+        w = csv.writer(handle)
+        header = ["use_case", "splits", "passed", "failed", "inconclusive",
+                  "mean_original_ast_pt", "mean_subpart_ast_pt", "mean_original_ast_ft", "mean_subpart_ast_ft",
+                  "median_validation_s"] + [f"{t}_{s}" for t in TOOLS for s in ("decided", "timeout", "error")]
+        w.writerow(header)
+        for case in _use_cases(rows) + ["ALL"]:
+            sub = rows if case == "ALL" else [r for r in rows if r["use_case"] == case]
+            line = [case, len(sub)] + [sum(r["outcome"] == k for r in sub) for k in OUTCOMES]
+            for form in ("pt", "ft"):
+                vals = [v for r in sub if (v := _drop_values(r, f"original_ast_size_{form}", f"decomp_ast_sizes_{form}", None))]
+                line += [round(float(np.mean([v[0] for v in vals])), 2) if vals else "",
+                         round(float(np.mean([v[1] for v in vals])), 2) if vals else ""]
+            times = [t for r in sub if (t := _num(r.get("evaluation_seconds"))) is not None]
+            line.append(round(float(np.median(times)), 3) if times else "")
+            for tool in TOOLS:
+                line += [sum(r[f"state_{tool}"] == s for r in timed(sub)) for s in ("decided", "timeout", "error")]
+            w.writerow(line)
+
+
+# -- driver --------------------------------------------------------------------------------
+
+def make_plots(rows, out: Path, metric: str, form: str, title_suffix: str = "") -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    overall = plot_time_vs_complexity(rows, metric, form, out, title_suffix)
+    per_tool = plot_tool_regression(rows, metric, out, title_suffix) if timed(rows) else {}
+    plot_tool_outcomes(rows, out, title_suffix)
+    plot_time_breakdown(rows, out, title_suffix)
+    plot_complexity_drop_averages(rows, out, title_suffix)
+    plot_complexity_drop_per_requirement(rows, out, title_suffix)
+    write_summary(out, overall, per_tool, metric, form)
+
+
+def find_use_case_csvs(data_root: Path) -> list[Path]:
+    """Every use case's CSV directly under data_root -- not archived ones (PreviousComplexRating)
+    and not the combined output folder."""
+    return sorted(p for p in data_root.glob("*/decomposition_evaluations.csv")
+                  if p.parent.name not in (COMBINED_DIR, "PreviousComplexRating"))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("csv", nargs="+", type=Path, help="decomposition_evaluations.csv file(s); pooled")
-    parser.add_argument("-o", "--out", type=Path, help="output folder (default: plots/ next to the first CSV)")
-    parser.add_argument("--metric", choices=("operator", "ast"), default="operator",
-                        help="complexity on the x axis of the time plots (default: operator score)")
+    parser.add_argument("csv", nargs="*", type=Path, help="decomposition_evaluations.csv file(s); pooled")
+    parser.add_argument("--all", type=Path, metavar="DATA_ROOT",
+                        help="plot every use case under DATA_ROOT, plus all combined in "
+                             f"DATA_ROOT/{COMBINED_DIR}/")
+    parser.add_argument("-o", "--out", type=Path, help="output folder for the CSV mode (default: plots/ next to the first CSV)")
+    parser.add_argument("--metric", choices=("operator", "ast"), default="ast",
+                        help="complexity on the x axis of the time plots (default: AST size)")
     parser.add_argument("--form", choices=("pt", "ft"), default="pt",
                         help="which form's complexity time_vs_complexity uses (default: pt)")
     args = parser.parse_args(argv)
 
+    if args.all:
+        paths = find_use_case_csvs(args.all)
+        if not paths:
+            print(f"No use-case CSVs under {args.all}.", file=sys.stderr)
+            return 1
+        for path in paths:
+            rows = load([path])
+            make_plots(rows, path.parent / "plots", args.metric, args.form, f" -- {path.parent.name}")
+            print(f"{path.parent.name}: {len(rows)} splits -> {path.parent / 'plots'}")
+        rows = load(paths)
+        out = args.all / COMBINED_DIR
+        make_plots(rows, out, args.metric, args.form, " -- all use cases")
+        plot_outcomes_per_use_case(rows, out)
+        plot_complexity_per_use_case(rows, out)
+        plot_complexity_drop_per_use_case(rows, out)
+        plot_timeouts_vs_complexity(rows, out, args.metric)
+        write_use_case_summary(rows, out)
+        print(f"All {len(paths)} use cases: {len(rows)} splits -> {out}")
+        return 0
+
+    if not args.csv:
+        parser.error("give CSV file(s) or --all DATA_ROOT")
     rows = load(args.csv)
     if not rows:
         print("No rows in the given CSV file(s).", file=sys.stderr)
         return 1
     out = args.out or args.csv[0].parent / "plots"
-    out.mkdir(parents=True, exist_ok=True)
-
-    overall = plot_time_vs_complexity(rows, args.metric, args.form, out)
-    per_tool = plot_tool_regression(rows, args.metric, out) if timed(rows) else {}
-    plot_time_breakdown(rows, out)
-    plot_complexity_drop_averages(rows, out)
-    plot_complexity_drop_per_requirement(rows, out)
-    write_summary(out, overall, per_tool, args.metric, args.form)
-    print(f"{len(rows)} rows ({len(timed(rows))} with timing) -> {out}")
+    make_plots(rows, out, args.metric, args.form)
+    print(f"{len(rows)} splits ({len(timed(rows))} with timing) -> {out}")
     return 0
 
 
