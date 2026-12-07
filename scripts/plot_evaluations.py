@@ -33,6 +33,7 @@ Pooled only:
   outcomes_per_use_case.png     passed / failed / inconclusive per use case
   complexity_per_use_case.png   distribution of original AST size per use case
   complexity_drop_per_use_case.png   mean original vs mean sub-part, per use case
+  time_per_tool_regression_2.0.png  per-tool time vs complexity, compact layout (combined only)
   timeouts_vs_complexity.png    share of validations where each tool timed out, by complexity
   use_case_summary.csv          one line of key numbers per use case"""
 
@@ -332,6 +333,154 @@ def plot_tool_regression(rows, metric, out: Path, title_suffix: str = "") -> dic
     return fits
 
 
+def _darker(color: str, factor: float = 0.6) -> tuple:
+    from matplotlib.colors import to_rgb
+    return tuple(c * factor for c in to_rgb(color))
+
+
+def _gaps(xs: list[float], share: float = 0.10, min_nodes: float = 30) -> list[tuple[float, float]]:
+    """Empty x ranges worth squeezing, as (last x before, first x after): widest first, each must
+    exceed both min_nodes and `share` of the axis span left after the earlier squeezes."""
+    ux = sorted(set(xs))
+    span = (ux[-1] - ux[0]) or 1.0
+    kept = []
+    for a, b in sorted(zip(ux, ux[1:]), key=lambda g: g[0] - g[1]):
+        if b - a > max(min_nodes, share * span):
+            kept.append((a, b))
+            span -= (b - a)
+    return sorted(kept)
+
+
+def _compress_gaps(ax, xs: list[float]) -> list[tuple[float, float]]:
+    """Squeezes each wide empty x range to a narrow band (marked // on the axis), giving the
+    clustered data more room. Returns the squeezed ranges in data units."""
+    from matplotlib.transforms import blended_transform_factory
+    gaps = _gaps(xs)
+    if not gaps:
+        return []
+    span = (max(xs) - min(xs)) or 1.0
+    pad, width = 0.03 * span, 0.04 * span
+    squeezed = [(a + pad, b - pad) for a, b in gaps]
+    data_knots, disp_knots = [min(xs) - 1e6], [min(xs) - 1e6]
+    shift = 0.0
+    for lo, hi in squeezed:
+        data_knots += [lo, hi]
+        disp_knots += [lo - shift, lo - shift + width]
+        shift += (hi - lo) - width
+    data_knots.append(max(xs) + 1e6)
+    disp_knots.append(max(xs) + 1e6 - shift)
+    dk, pk = np.asarray(data_knots), np.asarray(disp_knots)
+    ax.set_xscale("function", functions=(lambda v: np.interp(v, dk, pk), lambda v: np.interp(v, pk, dk)))
+
+    # Ticks: the usual nice values, minus those inside a squeezed band.
+    from matplotlib.ticker import MaxNLocator
+    ticks = []
+    clusters = [(min(xs), gaps[0][0])] + [(b, a2) for (_, b), (a2, _) in zip(gaps, gaps[1:] + [(max(xs), None)])]
+    for lo, hi in clusters:
+        if hi - lo < 0.1 * span:  # a narrow cluster gets one tick, or its labels collide
+            ticks.append(round((lo + hi) / 2))
+            continue
+        n = max(2, int(6 * ((hi - lo) / span) + 1))
+        ticks += [t for t in MaxNLocator(n).tick_values(lo - pad, hi + pad) if lo - pad <= t <= hi + pad]
+    ax.set_xticks(sorted(set(ticks)))
+    ax.xaxis.set_minor_locator(plt.NullLocator())
+
+    trans = blended_transform_factory(ax.transData, ax.transAxes)
+    for lo, hi in squeezed:
+        mid = (lo + hi) / 2
+        ax.text(mid, 0, "//", transform=trans, ha="center", va="center", fontsize=10, color=INK_2,
+                clip_on=False, zorder=5, bbox={"facecolor": "white", "edgecolor": "none", "pad": 0.5})
+        ax.axvspan(lo, hi, color=GRID, alpha=0.35, linewidth=0, zorder=0)
+    return squeezed
+
+
+def _compress_log_y(ax, ys: list[float], min_decades: float = 1.0) -> None:
+    """Log y axis on which each empty range wider than min_decades is squeezed to a narrow band
+    (marked // on the axis), so the clusters of points get the height."""
+    from matplotlib.transforms import blended_transform_factory
+    ly = sorted(set(np.log10(ys)))
+    lo_all, hi_all = ly[0] - 0.2, ly[-1] + 0.2
+    pad, width = 0.12, 0.2
+    squeezed = [(a + pad, b - pad) for a, b in zip(ly, ly[1:]) if b - a > min_decades]
+    dk, pk, shift = [lo_all - 100], [lo_all - 100], 0.0
+    for lo, hi in squeezed:
+        dk += [lo, hi]
+        pk += [lo - shift, lo - shift + width]
+        shift += (hi - lo) - width
+    dk.append(hi_all + 100)
+    pk.append(hi_all + 100 - shift)
+    dk, pk = np.asarray(dk), np.asarray(pk)
+    ax.set_yscale("function", functions=(
+        lambda v: np.interp(np.log10(np.clip(v, 1e-12, None)), dk, pk),
+        lambda v: 10 ** np.interp(v, pk, dk)))
+    ax.set_ylim(10 ** lo_all, 10 ** hi_all)
+    ticks = [m * 10 ** k for k in range(-4, 5) for m in (1, 2, 5)]
+    ticks = [t for t in ticks if lo_all <= math.log10(t) <= hi_all
+             and not any(lo - 0.02 <= math.log10(t) <= hi + 0.02 for lo, hi in squeezed)]
+    ax.set_yticks(ticks)
+    ax.yaxis.set_minor_locator(plt.NullLocator())
+    from matplotlib.ticker import FuncFormatter
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
+    trans = blended_transform_factory(ax.transAxes, ax.transData)
+    for lo, hi in squeezed:
+        a, b = 10 ** lo, 10 ** hi
+        ax.text(0, 10 ** ((lo + hi) / 2), "//", transform=trans, ha="center", va="center", rotation=90,
+                fontsize=10, color=INK_2, clip_on=False, zorder=5,
+                bbox={"facecolor": "white", "edgecolor": "none", "pad": 0.5})
+        ax.axhspan(a, b, color=GRID, alpha=0.35, linewidth=0, zorder=0)
+
+
+def plot_tool_regression_v2(rows, metric, out: Path) -> None:
+    """Version 2.0 of time_per_tool_regression: no titles or fit captions inside the plots,
+    darker fit lines, smaller markers, and wide empty x ranges squeezed together."""
+    fig, axes = plt.subplots(1, 3, figsize=(13, 4.6))
+    rows = timed(rows)
+    for ax, tool in zip(axes, TOOLS):
+        form = TOOL_FORM[tool]
+        col = complexity_column(metric, form)
+        color = TOOL_COLORS[tool]
+        pts = [(_num(r.get(col)), tool_seconds(r, tool), r[f"state_{tool}"]) for r in rows]
+        pts = [p for p in pts if p[0] is not None and p[1] is not None and p[2] != "error"]
+        ax.set_title(f"{tool} ({form})", loc="left")
+        ax.set_xlabel("AST size" if metric == "ast" else "Operator score")
+        if not pts:
+            continue
+        xs = [p[0] for p in pts]
+        squeezed = _compress_gaps(ax, xs)
+        decided = [(x, y) for x, y, s in pts if s == "decided" and y > 0]
+        f = fit([d[0] for d in decided], [d[1] for d in decided])
+        if f["exponential"]:
+            e = f["exponential"]
+            dx = [d[0] for d in decided]
+            line_x = np.linspace(min(dx), max(dx), 400)
+            for lo, hi in squeezed:  # no line across a squeezed gap
+                line_x = np.where((line_x > lo) & (line_x < hi), np.nan, line_x)
+            ax.plot(line_x, e["a"] * np.exp(e["b"] * line_x), color=_darker(color), linewidth=2.2, zorder=4)
+        jx = _jitter(xs, ((max(xs) - min(xs)) or 1.0) * 0.006)
+        for state, marker, face in (("decided", "o", color), ("timeout", "^", "white")):
+            idx = [i for i, p in enumerate(pts) if p[2] == state]
+            if idx:
+                ax.scatter(jx[idx], [max(pts[i][1], MIN_SECONDS) for i in idx], s=24, marker=marker,
+                           facecolor=face, edgecolor=color if state == "timeout" else "white",
+                           linewidth=1.2 if state == "timeout" else 0.6, zorder=3)
+        limit = timeout_limit(rows, tool)
+        if limit:
+            ax.axhline(limit, color=INK_2, linestyle=":", linewidth=1)
+            ax.text(0.01, limit, f" limit {limit:g} s per check", transform=ax.get_yaxis_transform(),
+                    va="bottom", fontsize=7, color=INK_2)
+        _compress_log_y(ax, [max(p[1], MIN_SECONDS) for p in pts] + ([limit] if limit else []))
+    axes[0].set_ylabel("Time spent (s, log)")
+    handles = [plt.Line2D([], [], color=INK, label="exponential fit (decided runs)"),
+               plt.Line2D([], [], color=INK_2, marker="o", linestyle="", markersize=5, label="decided"),
+               plt.Line2D([], [], color=INK_2, marker="^", markerfacecolor="white", linestyle="", markersize=5,
+                          label="timed out (time is a lower bound)"),
+               plt.Line2D([], [], color=INK_2, marker="$//$", linestyle="", markersize=9,
+                          label="empty range squeezed")]
+    fig.legend(handles=handles, loc="upper right", ncol=4, fontsize=8)
+    fig.tight_layout(rect=(0, 0, 1, 0.94))
+    _save(fig, out, "time_per_tool_regression_2.0.png")
+
+
 def plot_tool_outcomes(rows, out: Path, title_suffix: str = "") -> None:
     rows = timed(rows)
     if not rows:
@@ -436,6 +585,39 @@ def plot_complexity_drop_averages(rows, out: Path, title_suffix: str = "") -> No
     _save(fig, out, "complexity_drop_averages.png")
 
 
+def plot_complexity_drop_averages_v2(rows, out: Path) -> None:
+    """2x2: AST size on top, temporal depth beneath; pt left, ft right."""
+    labels = ["Original", "Mean\nsub-part", "Sum of\nsub-parts"]
+    by_title = {m[0]: m for m in _DROP_METRICS}
+    grid = [["AST size (pt)", "AST size (ft)"], ["Temporal depth (pt)", "Temporal depth (ft)"]]
+    fig, axes = plt.subplots(2, 2, figsize=(9, 6.6))
+    for ax_row, title_row in zip(axes, grid):
+        for ax, title in zip(ax_row, title_row):
+            _t, orig, parts, op_form = by_title[title]
+            vals = [v for r in rows if (v := _drop_values(r, orig, parts, op_form))]
+            ax.set_title(title, loc="left")
+            ax.grid(axis="x", visible=False)
+            if not vals:
+                ax.text(0.5, 0.5, "no data", transform=ax.transAxes, ha="center", color=INK_2)
+                continue
+            means = np.mean(vals, axis=0)
+            names = labels
+            if "depth" in title:  # depths don't add up across parts
+                means, names = means[:2], labels[:2]
+            bars = ax.bar(names, means, color=SERIES[:len(means)], width=0.62, edgecolor="white", linewidth=2)
+            for bar, m in zip(bars, means):
+                ax.text(bar.get_x() + bar.get_width() / 2, m, f"{m:.1f}", ha="center", va="bottom",
+                        fontsize=9, color=INK)
+            change = (means[1] - means[0]) / means[0] * 100 if means[0] else 0
+            ax.text(0.99, 0.97, f"mean sub-part {change:+.0f}% vs original\nn={len(vals)}",
+                    transform=ax.transAxes, ha="right", va="top", fontsize=8, color=INK_2)
+            ax.set_ylim(top=max(means) * 1.3)
+            ax.tick_params(axis="x", labelsize=8)
+    fig.suptitle("Mean AST and depth drop post Decomposition", x=0.01, ha="left", color=INK, fontsize=12)
+    fig.tight_layout(rect=(0, 0, 1, 0.96))
+    _save(fig, out, "complexity_drop_averages_2.0.png")
+
+
 def plot_complexity_drop_per_requirement(rows, out: Path, title_suffix: str = "") -> None:
     rows = sorted(rows, key=lambda r: (r["use_case"], -(_num(r.get("original_ast_size_ft")) or 0)))
     multi = len({r["use_case"] for r in rows}) > 1
@@ -501,6 +683,47 @@ def plot_outcomes_per_use_case(rows, out: Path) -> None:
     ax.set_title("Validation outcome per use case", loc="left", pad=28)
     fig.tight_layout()
     _save(fig, out, "outcomes_per_use_case.png")
+
+
+OUTCOMES_V2 = {  # key: (label, bar color, count text color)
+    "passed": ("All checks passed", "#0aac23", "white"),
+    "failed": ("Failed (split is wrong)", "#dc3c3d", "white"),
+    "partial": ("Validated by at least one tool, others timed out or errored", "#f2a600", INK),
+    "inconclusive": ("No tool finished (all timed out or errored)", "#9c9c9c", "white"),
+}
+
+
+def _outcome_v2(row: dict) -> str:
+    """Splits one tool fully validated (all its checks PASS -- 'decided' with no FAIL anywhere)
+    are taken out of 'inconclusive'."""
+    if row["outcome"] == "inconclusive" and any(row[f"state_{t}"] == "decided" for t in TOOLS):
+        return "partial"
+    return row["outcome"]
+
+
+def plot_outcomes_per_use_case_v2(rows, out: Path) -> None:
+    cases = _use_cases(rows)
+    fig, ax = plt.subplots(figsize=(9, 0.55 * len(cases) + 2.0))
+    y = np.arange(len(cases))
+    left = np.zeros(len(cases))
+    for key, (label, color, text_color) in OUTCOMES_V2.items():
+        counts = np.array([sum(r["use_case"] == c and _outcome_v2(r) == key for r in rows) for c in cases], float)
+        ax.barh(y, counts, left=left, color=color, height=0.6, edgecolor="white", linewidth=2, label=label)
+        for i, n in enumerate(counts):
+            if n:
+                ax.text(left[i] + n / 2, i, f"{int(n)}", ha="center", va="center", fontsize=9, color=text_color)
+        left += counts
+    for i, total in enumerate(left):
+        ax.text(total, i, f"  n={int(total)}", va="center", fontsize=8, color=INK_2)
+    ax.set_yticks(y, cases)
+    ax.invert_yaxis()
+    ax.grid(axis="y", visible=False)
+    ax.set_xlim(right=max(left) * 1.12)
+    ax.set_xlabel("Validated splits")
+    ax.legend(loc="lower left", bbox_to_anchor=(0, 1.02), ncol=2, fontsize=8)
+    ax.set_title("Outcome per use case", loc="left", pad=44)
+    fig.tight_layout()
+    _save(fig, out, "outcomes_per_use_case_2.0.png")
 
 
 def plot_complexity_per_use_case(rows, out: Path) -> None:
@@ -675,9 +898,12 @@ def main(argv: list[str] | None = None) -> int:
         out = args.all / COMBINED_DIR
         make_plots(rows, out, args.metric, args.form, " -- all use cases")
         plot_outcomes_per_use_case(rows, out)
+        plot_outcomes_per_use_case_v2(rows, out)
+        plot_complexity_drop_averages_v2(rows, out)
         plot_complexity_per_use_case(rows, out)
         plot_complexity_drop_per_use_case(rows, out)
         plot_timeouts_vs_complexity(rows, out, args.metric)
+        plot_tool_regression_v2(rows, args.metric, out)
         write_use_case_summary(rows, out)
         print(f"All {len(paths)} use cases: {len(rows)} splits -> {out}")
         return 0
