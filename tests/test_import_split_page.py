@@ -912,10 +912,38 @@ def test_complexity_label_shows_the_ast_metrics(qtbot, monkeypatch):
     page.on_show()
     _select(page, "r1")
 
+    # Parser metrics at once, Spot's added from the background thread when it answers.
+    qtbot.waitUntil(lambda: "Spot size" in page.complexity_label.text(), timeout=5000)
     assert page.complexity_label.text() == (
         "Complexity (AST): pt size 4, depth 1 | ft size 4, depth 1 | Spot size 4, safety"
     )
     assert not hasattr(page, "ast_complexity_button")
+
+
+def test_a_slow_spot_never_blocks_selecting_a_requirement(qtbot, monkeypatch):
+    """Spot's class took its full 30 s timeout on the Ventilator's bounded formulas, on the GUI
+    thread, several times per selection -- the window showed "not responding"."""
+    import threading
+    import time
+    from ltlsplitter.core import ast_complexity as ac
+    from ltlsplitter.core.spot_complexity import SpotComplexity
+
+    release = threading.Event()
+
+    def slow_spot(ft, _v):
+        release.wait(5)
+        return SpotComplexity(4, "safety")
+
+    monkeypatch.setattr(ac, "spot_complexity", slow_spot)
+    page = ImportSplitPage(_state_with_import())
+    qtbot.addWidget(page)
+    page.on_show()
+    start = time.monotonic()
+    _select(page, "r1")
+    assert time.monotonic() - start < 1
+    assert page.complexity_label.text().endswith("Spot: computing…")
+    release.set()
+    qtbot.waitUntil(lambda: "Spot size 4, safety" in page.complexity_label.text(), timeout=5000)
 
 
 def test_split_strength_slider_defaults_to_zero_and_reaches_the_llm(qtbot, monkeypatch, tmp_path):
@@ -965,3 +993,45 @@ def test_accept_and_reject_only_appear_after_a_suggestion_and_vanish_once_used(q
     page._on_suggest_clicked()  # a new suggestion brings them back
     _wait_for_llm(qtbot, page)
     assert page.accept_button.isVisible()
+
+
+def test_splitting_a_fret_parent_keeps_its_fret_child_requirement(qtbot, monkeypatch, tmp_path):
+    """FRET's own children (Ventilator: FUN26 -> CONT33) used to be treated as a previous
+    split: shown nested, then deleted when the parent was split."""
+    import json
+
+    data = {"requirements": [
+        {"reqid": "FUN26", "fulltext": "...", "project": "demo",
+         "semantics": {"pt": "(H (a & b))", "ft": "(G (a & b))", "variables": ["a", "b"]}},
+        {"reqid": "CONT33", "parent_reqid": "FUN26", "fulltext": "...", "project": "demo",
+         "semantics": {"pt": "(H a)", "ft": "(G a)", "variables": ["a"]}},
+    ], "variables": [
+        {"variable_name": "a", "dataType": "boolean", "idType": "Input"},
+        {"variable_name": "b", "dataType": "boolean", "idType": "Input"},
+    ]}
+    source_path = tmp_path / "source.json"
+    source_path.write_text(json.dumps(data))
+    state = ProjectState(fret_import=import_fret_file(str(source_path)), fret_import_path=str(source_path))
+    page = ImportSplitPage(state)
+    qtbot.addWidget(page)
+    page.on_show()
+
+    assert page.requirement_tree.topLevelItemCount() == 2  # side by side, not nested
+    _select(page, "FUN26")
+    assert state.active_sub_formulas()[0].id == "FUN26"  # CONT33 isn't FUN26's split
+
+    monkeypatch.setattr(
+        "ltlsplitter.gui.pages.import_split.decompose",
+        lambda parent_id, pt, ft, count, api_key=None, feedback=None, strength=0: [
+            SubFormula(id=f"{parent_id}.1", pt_formula="(H a)", ft_formula="(G a)"),
+            SubFormula(id=f"{parent_id}.2", pt_formula="(H b)", ft_formula="(G b)"),
+        ],
+    )
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: ("split", True))
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **kw: None)
+    state.split_suggestion = SplitSuggestion(should_split=True, rationale="x", suggested_count=2)
+    page._on_accept_clicked()
+    _wait_for_llm(qtbot, page)
+
+    assert {r.reqid for r in state.fret_import.requirements} == {"FUN26", "CONT33", "FUN26.1", "FUN26.2"}
+    assert [s.id for s in state.active_sub_formulas()] == ["FUN26.1", "FUN26.2"]

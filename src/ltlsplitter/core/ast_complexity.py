@@ -37,11 +37,15 @@ def _parsed_metrics(formula: str) -> tuple[int | None, int | None]:
     return ast_size(node), temporal_depth(node)
 
 
-def ast_complexity(pt_formula: str, ft_formula: str, variables: list[Variable] | None = None) -> AstComplexity:
+def ast_complexity(
+    pt_formula: str, ft_formula: str, variables: list[Variable] | None = None, with_spot: bool = True,
+) -> AstComplexity:
+    """`with_spot=False` skips the Spot call (the parser metrics take about a millisecond;
+    Spot's class can take its full 30 s timeout on large bounded formulas)."""
     size_pt, depth_pt = _parsed_metrics(pt_formula)
     size_ft, depth_ft = _parsed_metrics(ft_formula)
     spot_size = spot_class = None
-    if ft_formula:
+    if ft_formula and with_spot:
         try:
             spot = spot_complexity(ft_formula, variables or [])
             spot_size, spot_class = spot.ast_size, spot.hierarchy_class
@@ -54,10 +58,12 @@ def _fmt(value) -> str:
     return "n/a" if value is None else str(value)
 
 
-def describe(c: AstComplexity) -> str:
+def describe(c: AstComplexity, with_spot: bool = True) -> str:
     """One line for display, e.g. "pt size 7, depth 1 | ft size 7, depth 1 | Spot size 7, safety"."""
-    return (
+    text = (
         f"pt size {_fmt(c.ast_size_pt)}, depth {_fmt(c.temporal_depth_pt)} | "
-        f"ft size {_fmt(c.ast_size_ft)}, depth {_fmt(c.temporal_depth_ft)} | "
-        f"Spot size {_fmt(c.spot_size_ft)}, {_fmt(c.spot_class_ft)}"
+        f"ft size {_fmt(c.ast_size_ft)}, depth {_fmt(c.temporal_depth_ft)}"
     )
+    if with_spot:
+        text += f" | Spot size {_fmt(c.spot_size_ft)}, {_fmt(c.spot_class_ft)}"
+    return text

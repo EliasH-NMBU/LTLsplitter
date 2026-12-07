@@ -242,3 +242,33 @@ def test_save_keeps_every_components_record_of_a_variable(tmp_path):
 
     save_session(import_fret_file(out), out, out)  # a re-save doesn't multiply them
     assert len(json.loads(out.read_text())["variables"]) == 3
+
+
+def test_fret_child_requirements_are_not_split_parts(tmp_path):
+    import json
+    from ltlsplitter.core.fret_import import save_session
+    from ltlsplitter.core.models import FretRequirement
+
+    data = {"requirements": [
+        {"reqid": "FUN26", "fulltext": "", "semantics": {"pt": "(H a)", "ft": "(G a)"}},
+        {"reqid": "CONT33", "parent_reqid": "FUN26", "fulltext": "", "semantics": {"pt": "(H b)", "ft": "(G b)"}},
+        {"reqid": "CONT38", "fulltext": "", "semantics": {"pt": "(H (a & b))", "ft": "(G (a & b))"}},
+        {"reqid": "CONT38.1", "parent_reqid": "CONT38", "fulltext": "", "semantics": {"pt": "(H a)", "ft": "(G a)"}},
+    ], "variables": []}
+    path = tmp_path / "x.json"
+    path.write_text(json.dumps(data))
+    fi = import_fret_file(path)
+    by_id = {r.reqid: r for r in fi.requirements}
+
+    assert by_id["CONT33"].is_split_part is False and by_id["CONT33"].split_parent == ""
+    assert by_id["CONT38.1"].is_split_part is True and by_id["CONT38.1"].split_parent == "CONT38"
+    # FUN26 and its FRET child both count; CONT38 is superseded by its split part.
+    assert [r.reqid for r in fi.leaf_requirements()] == ["FUN26", "CONT33", "CONT38.1"]
+
+    # A new split part is saved with the marker, a FRET child keeps its own fields untouched.
+    fi.requirements.append(FretRequirement("FUN26.1", "", "(H a)", "(G a)", parent_reqid="FUN26", is_split_part=True))
+    save_session(fi, tmp_path / "out.json", path)
+    saved = {r["reqid"]: r for r in json.loads((tmp_path / "out.json").read_text())["requirements"]}
+    assert saved["FUN26.1"]["ltlsplit_part"] is True
+    assert "ltlsplit_part" not in saved["CONT33"] and saved["CONT33"]["parent_reqid"] == "FUN26"
+    assert import_fret_file(tmp_path / "out.json").requirement("FUN26.1").split_parent == "FUN26"

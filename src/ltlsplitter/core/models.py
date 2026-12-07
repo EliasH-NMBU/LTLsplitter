@@ -79,6 +79,13 @@ class FretRequirement:
     """FRET's own convention for marking a requirement as a sub-part of another (seen in real
     FRET realizability exports) -- also what this project writes when a split's sub-formulas
     are saved back out, so the GUI can show them nested under the original they came from."""
+    is_split_part: bool | None = None
+    """Whether this requirement is a part of an LTLsplitter split of `parent_reqid`, as opposed
+    to one of FRET's own child requirements (the Ventilator export has 41, e.g. FUN26 ->
+    CONT33), which are ordinary requirements in their own right: never nested as a split,
+    never replaced by a new split of their parent, never validated as its decomposition.
+    Saved splits carry an `ltlsplit_part` marker; when it's absent (None here), a split part
+    is recognised by its "<parent>.<n>" id, the only shape this project has ever written."""
     is_assumption: bool = False
     """Whether this is an environment assumption (a constraint the system benefits from but
     doesn't have to enforce itself) rather than a system guarantee. FRET's export has no
@@ -87,6 +94,18 @@ class FretRequirement:
     correct, never trusted silently. Guaranteeing an assumption as if it were a guarantee makes
     realizability checks fail on formulas the system never controlled in the first place (e.g.
     "classifier is in {0,1,2}" when classifier is an input)."""
+
+
+    def __post_init__(self) -> None:
+        if self.is_split_part is None:
+            parent = self.parent_reqid
+            suffix = self.reqid[len(parent) + 1:] if parent and self.reqid.startswith(parent + ".") else ""
+            self.is_split_part = suffix.isdigit()
+
+    @property
+    def split_parent(self) -> str:
+        """The requirement this is a split part of, or "" (also for FRET's own children)."""
+        return self.parent_reqid if self.is_split_part else ""
 
 
 @dataclass
@@ -108,7 +127,7 @@ class FretImport:
         is logically superseded by them (stage 2 already proved they're equivalent to it), so
         including both would just be redundant, not wrong -- this is what "the entire system"
         means for a realizability check: every current obligation counted exactly once."""
-        parent_ids = {r.parent_reqid for r in self.requirements if r.parent_reqid}
+        parent_ids = {r.split_parent for r in self.requirements if r.split_parent}
         return [r for r in self.requirements if r.reqid not in parent_ids]
 
 
@@ -161,8 +180,8 @@ class DecompositionValidation:
     nondegeneracy: dict[str, list[ToolCheckResult]] = field(default_factory=dict)
     seconds: float | None = None
     """Wall-clock time of the whole validation (every tool, soundness and semantic spread)."""
-    timeout_seconds: float | None = None
-    """The time limit each tool check had (one tool, one formula)."""
+    timeouts: dict[str, float] = field(default_factory=dict)
+    """Each tool's time limit per check (one tool, one formula), e.g. {"nuXmv": 120, ...}."""
 
     @property
     def all_passed(self) -> bool:

@@ -242,3 +242,28 @@ def test_timing_columns_are_na_when_not_timed():
     assert row["evaluation_seconds"] == "n/a"
     assert row["soundness_seconds_spot"] == "n/a"
     assert row["timeouts"] == ""
+
+
+def test_a_spot_timeout_is_n_a_not_a_crash(monkeypatch):
+    import subprocess
+    from ltlsplitter.core import spot_complexity as sc
+    from ltlsplitter.core.ast_complexity import ast_complexity
+
+    def timeout(*a, **kw):
+        raise subprocess.TimeoutExpired(cmd="ltlfilt", timeout=30)
+
+    monkeypatch.setattr(sc.subprocess, "run", timeout)
+    monkeypatch.setattr(sc, "_find_binary", lambda *a: "ltlfilt")
+    c = ast_complexity("(H a)", "(G a)", [])
+    assert c.spot_size_ft is None and c.ast_size_ft == 2
+
+
+def test_an_old_single_timeout_column_moves_into_the_per_tool_columns(tmp_path):
+    from ltlsplitter.core.evaluation_log import append_evaluation
+
+    path = tmp_path / EVALUATION_FILE_NAME
+    path.write_text("timestamp,requirement_id,timeout_seconds\n2026-12-04T18:00:00,r1,120\n")
+    append_evaluation(tmp_path, {"timestamp": "2026-12-07T10:00:00", "requirement_id": "r2"})
+    rows = list(csv.DictReader(path.open()))
+    assert rows[0]["timeout_seconds_nuxmv"] == rows[0]["timeout_seconds_spin"] == "120"
+    assert rows[1]["requirement_id"] == "r2"

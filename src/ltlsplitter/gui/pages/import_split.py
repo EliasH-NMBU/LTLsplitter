@@ -42,7 +42,7 @@ from ltlsplitter.core.smv_import import InvalidSmvFileError, import_smv_file
 from ltlsplitter.gui.dialogs import RequirementDialog, VariableDialog, VariableTableDialog
 from ltlsplitter.gui.pages.base import WizardPage
 from ltlsplitter.gui.theme import compact, set_status, theme_manager
-from ltlsplitter.gui.worker import run_in_background
+from ltlsplitter.gui.worker import run_in_background, run_quietly
 
 _SETTINGS_ORG = "LTLsplitter"
 _SETTINGS_APP = "LTLsplitter"
@@ -94,6 +94,8 @@ class ImportSplitPage(WizardPage):
         self._search_queue: list[FretRequirement] = []
         self._search_busy_widgets: tuple[QPushButton | QTreeWidget, ...] = ()
         self._settings = QSettings(_SETTINGS_ORG, _SETTINGS_APP)
+        self._spot_cache: dict[str, str] = {}
+        self._spot_pending: set[str] = set()
 
         api_key_row = QHBoxLayout()
         api_key_row.addWidget(QLabel("Anthropic API key:"))
@@ -440,7 +442,8 @@ class ImportSplitPage(WizardPage):
                 items_by_reqid[req.reqid] = item
             for req in self.state.fret_import.requirements:
                 item = items_by_reqid[req.reqid]
-                parent_item = items_by_reqid.get(req.parent_reqid) if req.parent_reqid in by_reqid else None
+                # Only split parts nest; FRET's own child requirements sit next to their parent.
+                parent_item = items_by_reqid.get(req.split_parent) if req.split_parent in by_reqid else None
                 if parent_item is not None:
                     parent_item.addChild(item)
                 else:
@@ -505,7 +508,7 @@ class ImportSplitPage(WizardPage):
         while changed:
             changed = False
             for r in self.state.fret_import.requirements:
-                if r.parent_reqid in to_delete and r.reqid not in to_delete:
+                if r.split_parent in to_delete and r.reqid not in to_delete:
                     to_delete.add(r.reqid)
                     changed = True
 
@@ -564,7 +567,7 @@ class ImportSplitPage(WizardPage):
             return
         self.formula_label.setText(self._format_formulas(req.pt_formula, req.ft_formula, multiline=True))
         self.variables_label.setText(", ".join(req.variable_names) or "(none referenced)")
-        self.complexity_label.setText("Complexity (AST): " + self._complexity_text(req.pt_formula, req.ft_formula))
+        self._show_complexity(req)
         self._refresh_sub_formula_list()
 
     def _declared_names(self) -> set[str] | None:
@@ -576,10 +579,45 @@ class ImportSplitPage(WizardPage):
         return self.state.fret_import.variables if self.state.fret_import else []
 
     def _complexity_text(self, pt: str, ft: str) -> str:
-        """e.g. "pt size 7, depth 1 | ft size 7, depth 1 | Spot size 7, safety"."""
+        """e.g. "pt size 7, depth 1 | ft size 7, depth 1" -- the parser's metrics only, which
+        are instant; Spot's are fetched in the background for the selected requirement."""
         if not (pt or ft):
             return "(no formula)"
-        return describe_ast(ast_complexity(pt, ft, self._variables()))
+        return describe_ast(ast_complexity(pt, ft, self._variables(), with_spot=False), with_spot=False)
+
+    def _show_complexity(self, req) -> None:
+        """Parser metrics at once; Spot's size and class added when Spot answers. Spot runs off
+        the GUI thread and is cached per formula -- on large bounded formulas (G[0,700]) its
+        class takes its whole 30 s timeout, which froze the window on every selection."""
+        base = "Complexity (AST): " + self._complexity_text(req.pt_formula, req.ft_formula)
+        ft = req.ft_formula
+        if not ft:
+            self.complexity_label.setText(base)
+            return
+        cached = self._spot_cache.get(ft)
+        if cached is not None:
+            self.complexity_label.setText(f"{base} | {cached}")
+            return
+        self.complexity_label.setText(f"{base} | Spot: computing…")
+        if ft in self._spot_pending:
+            return
+        self._spot_pending.add(ft)
+        variables = list(self._variables())
+
+        def _spot_text():
+            c = ast_complexity("", ft, variables)
+            if c.spot_size_ft is None:
+                return "Spot: n/a"
+            return f"Spot size {c.spot_size_ft}, {c.spot_class_ft or 'n/a'}"
+
+        def _done(text, exc, reqid=req.reqid):
+            self._spot_pending.discard(ft)
+            self._spot_cache[ft] = text if exc is None else "Spot: n/a"
+            current = self._selected_requirement()
+            if current is not None and current.reqid == reqid and current.ft_formula == ft:
+                self._show_complexity(current)
+
+        run_quietly(self, _spot_text, _done)
 
     def _refresh_decomposition_complexity(self, req, sub_formulas) -> None:
         """Compares the original's AST size with the parts' -- the largest part is what a
@@ -587,8 +625,8 @@ class ImportSplitPage(WizardPage):
         if req is None or len(sub_formulas) < 2:
             self.decomposition_complexity_label.clear()
             return
-        original = ast_complexity(req.pt_formula, req.ft_formula, self._variables())
-        parts = [ast_complexity(s.pt_formula, s.ft_formula, self._variables()) for s in sub_formulas]
+        original = ast_complexity(req.pt_formula, req.ft_formula, with_spot=False)
+        parts = [ast_complexity(s.pt_formula, s.ft_formula, with_spot=False) for s in sub_formulas]
         lines = []
         for form in ("pt", "ft"):
             before = getattr(original, f"ast_size_{form}")
@@ -870,6 +908,7 @@ class ImportSplitPage(WizardPage):
                 ft_formula=sub.ft_formula,
                 variable_names=referenced_variable_names(sub.pt_formula, sub.ft_formula, declared),
                 parent_reqid=parent.reqid,
+                is_split_part=True,
                 is_assumption=parent.is_assumption,
             )
             for sub in sub_formulas
@@ -890,13 +929,14 @@ class ImportSplitPage(WizardPage):
             )
 
     def _descendants(self, reqid: str) -> set[str]:
-        """Every requirement nested (at any depth) under `reqid`, not including itself."""
+        """Every split part nested (at any depth) under `reqid`, not including itself --
+        FRET's own child requirements aren't, so re-splitting their parent leaves them alone."""
         found: set[str] = set()
         frontier = {reqid}
         while frontier:
             frontier = {
                 r.reqid for r in self.state.fret_import.requirements
-                if r.parent_reqid in frontier and r.reqid not in found
+                if r.split_parent in frontier and r.reqid not in found
             }
             found |= frontier
         return found
@@ -975,7 +1015,7 @@ class ImportSplitPage(WizardPage):
             return []
         candidates = [
             r for r in self.state.fret_import.requirements
-            if not r.parent_reqid and r.fulltext and r.pt_formula and r.ft_formula
+            if not r.is_split_part and r.fulltext and r.pt_formula and r.ft_formula
         ]
         return candidates[:_STYLE_EXAMPLE_COUNT]
 

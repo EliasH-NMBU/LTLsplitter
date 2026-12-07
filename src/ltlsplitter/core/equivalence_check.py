@@ -28,6 +28,16 @@ _SUBPROCESS_TIMEOUT_SECONDS = 120
 """Default time limit for one tool's check of one formula (page 2 lets the user change it)."""
 
 
+TOOLS = ("nuXmv", "Spot", "SPIN")
+
+
+def _per_tool(timeout: float | dict[str, float]) -> dict[str, float]:
+    """One limit for every tool, or a limit per tool (missing tools get the default)."""
+    if isinstance(timeout, dict):
+        return {tool: float(timeout.get(tool, _SUBPROCESS_TIMEOUT_SECONDS)) for tool in TOOLS}
+    return {tool: float(timeout) for tool in TOOLS}
+
+
 class ValidationCancelled(Exception):
     """The user stopped the validation; every tool process it had started has been killed."""
 
@@ -654,7 +664,7 @@ def _check_all_tools(
     pt_formula: str,
     ft_formula: str,
     variables: list[Variable],
-    timeout_seconds: float = _SUBPROCESS_TIMEOUT_SECONDS,
+    timeout_seconds: float | dict[str, float] = _SUBPROCESS_TIMEOUT_SECONDS,
     cancel: threading.Event | None = None,
 ) -> list[tuple[str, _TautologyCheck, float]]:
     # Only nuXmv supports past-time operators (H/O/S/Y) -- confirmed against the real binaries,
@@ -668,12 +678,13 @@ def _check_all_tools(
         ("Spot", lambda: _check_tautology_spot(ft_formula, variables)),
         ("SPIN", lambda: _check_tautology_spin(ft_formula, variables)),
     ]
+    limits = _per_tool(timeout_seconds)
     results = []
     for tool, run in checks:
         if cancel is not None and cancel.is_set():
             raise ValidationCancelled()
         start = time.perf_counter()
-        token = _budget.set(_Budget.start(timeout_seconds, cancel))
+        token = _budget.set(_Budget.start(limits[tool], cancel))
         try:
             check = run()
         finally:
@@ -687,14 +698,17 @@ def validate_decomposition(
     original_ft: str,
     sub_formulas: list[SubFormula],
     variables: list[Variable],
-    timeout_seconds: float = _SUBPROCESS_TIMEOUT_SECONDS,
+    timeout_seconds: float | dict[str, float] = _SUBPROCESS_TIMEOUT_SECONDS,
     cancel: threading.Event | None = None,
 ) -> DecompositionValidation:
     """Checks, with nuXmv/Spot/SPIN, that the sub-formulas' conjunction is equivalent to the
     original formula, and that no single sub-formula is -- by itself -- already equivalent to
     the whole original (which would mean it wasn't a genuine split).
 
-    Each tool's check of each formula gets at most `timeout_seconds` of wall-clock time in
+    `timeout_seconds` is one limit for all tools or a {tool: seconds} dict. A check is one tool
+    on one formula (the soundness formula, or one part's spread formula), so a split into n
+    parts runs 1 + n checks per tool, and a tool's worst case is (1 + n) x its limit.
+    Each tool's check of each formula gets at most its limit of wall-clock time in
     total (a hard limit -- see _run); setting `cancel` stops the run with ValidationCancelled."""
     start = time.perf_counter()
     unique = {}
@@ -720,5 +734,5 @@ def validate_decomposition(
 
     return DecompositionValidation(
         equivalence=equivalence, nondegeneracy=nondegeneracy, seconds=time.perf_counter() - start,
-        timeout_seconds=timeout_seconds,
+        timeouts=_per_tool(timeout_seconds),
     )

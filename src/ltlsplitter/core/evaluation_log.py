@@ -70,7 +70,9 @@ COLUMNS = (
     "semantic_spread_spot",
     "semantic_spread_spin",
     "evaluation_seconds",
-    "timeout_seconds",
+    "timeout_seconds_nuxmv",
+    "timeout_seconds_spot",
+    "timeout_seconds_spin",
     "soundness_seconds_nuxmv",
     "soundness_seconds_spot",
     "soundness_seconds_spin",
@@ -228,8 +230,9 @@ def _timing_columns(validation: DecompositionValidation) -> dict:
     from one that finished."""
     row = {
         "evaluation_seconds": _seconds(validation.seconds),
-        "timeout_seconds": _seconds(validation.timeout_seconds),
     }
+    for tool in _TOOLS:
+        row[f"timeout_seconds_{tool.lower()}"] = _seconds(validation.timeouts.get(tool))
     for tool in _TOOLS:
         sound = _tool_result(validation.equivalence, tool)
         row[f"soundness_seconds_{tool.lower()}"] = _seconds(sound.seconds if sound else None)
@@ -275,4 +278,7 @@ def _upgrade_header(path: Path) -> None:
         writer = csv.DictWriter(handle, fieldnames=COLUMNS)
         writer.writeheader()
         for old in old_rows:
+            if old.get("timeout_seconds"):  # one shared limit, before it became per tool
+                for tool in _TOOLS:
+                    old.setdefault(f"timeout_seconds_{tool.lower()}", old["timeout_seconds"])
             writer.writerow({key: old.get(key, "") for key in COLUMNS})

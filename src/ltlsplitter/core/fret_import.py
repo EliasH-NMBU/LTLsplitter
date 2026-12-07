@@ -131,6 +131,7 @@ def import_fret_file(path: str | Path) -> FretImport:
                 ft_formula=_ft_formula(semantics),
                 variable_names=list(semantics.get("variables", [])),
                 parent_reqid=req.get("parent_reqid", ""),
+                is_split_part=bool(req["ltlsplit_part"]) if "ltlsplit_part" in req else None,
                 is_assumption=is_assumption,
             )
         )
@@ -199,6 +200,7 @@ def _new_requirement_dict(req: FretRequirement, project: str) -> dict:
     return {
         "reqid": req.reqid,
         "parent_reqid": req.parent_reqid,
+        "ltlsplit_part": bool(req.is_split_part),
         "project": project,
         "fulltext": req.fulltext,
         "is_assumption": req.is_assumption,
@@ -224,6 +226,8 @@ def _patch_requirement_dict(entry: dict, req: FretRequirement) -> dict:
     entry["is_assumption"] = req.is_assumption
     if req.parent_reqid:
         entry["parent_reqid"] = req.parent_reqid
+    if req.is_split_part:
+        entry["ltlsplit_part"] = True
     semantics = entry.setdefault("semantics", {})
     edited = False
     if req.pt_formula != _pt_formula(semantics):

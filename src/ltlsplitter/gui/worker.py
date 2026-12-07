@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import threading
 from typing import Any, Callable
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import QObject, Qt, QThread, Signal
 from PySide6.QtGui import QCursor, QGuiApplication
 
 
@@ -23,6 +24,41 @@ class _CallThread(QThread):
             self.finished_with.emit(None, exc)
         else:
             self.finished_with.emit(result, None)
+
+
+class _Relay(QObject):
+    """Carries a daemon thread's result back to the GUI thread (signals emitted from another
+    thread are queued). A child of the caller's widget, so a result arriving after that widget
+    is gone is simply dropped."""
+
+    done = Signal(object, object)
+
+
+def run_quietly(parent, fn: Callable[[], Any], on_done: Callable[[Any, BaseException | None], None]) -> None:
+    """Like run_in_background, but for small optional work (e.g. Spot's complexity class):
+    no busy cursor, nothing disabled. Runs on a daemon thread rather than a QThread -- a QThread
+    still running when its page is destroyed (closing the app mid-call) aborts the process."""
+    relay = _Relay(parent)
+
+    def _finish(result, exc) -> None:
+        try:
+            on_done(result, exc)
+        finally:
+            relay.deleteLater()
+
+    relay.done.connect(_finish)
+
+    def _work() -> None:
+        try:
+            result, exc = fn(), None
+        except BaseException as error:  # noqa: BLE001 -- handed back to the GUI thread
+            result, exc = None, error
+        try:
+            relay.done.emit(result, exc)
+        except RuntimeError:
+            pass  # the page (and its relay) was deleted meanwhile
+
+    threading.Thread(target=_work, daemon=True).start()
 
 
 def run_in_background(

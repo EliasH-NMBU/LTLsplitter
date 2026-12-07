@@ -21,8 +21,14 @@ from ltlsplitter.gui.worker import run_in_background
 _SETTINGS_ORG = "LTLsplitter"
 _SETTINGS_APP = "LTLsplitter"
 _API_KEY_SETTING = "anthropic/api_key"
-_TIMEOUT_SETTING = "validation/timeout_seconds"
+_TIMEOUT_SETTING = "validation/timeout_seconds"  # the single limit of earlier versions
+_TOOL_TIMEOUT_SETTING = "validation/timeout_seconds_{tool}"
 _DEFAULT_TIMEOUT = 120
+_TOOLS = ("nuXmv", "Spot", "SPIN")
+
+
+def _minutes(seconds: float) -> str:
+    return f"{seconds / 60:.0f} min" if seconds >= 120 else f"{seconds:.0f} s"
 
 _DETAILS_SHOWN = 160
 
@@ -53,27 +59,43 @@ class DecompositionValidationPage(WizardPage):
         self.stop_button.clicked.connect(self._on_stop_clicked)
         self.stop_button.setVisible(False)
         run_row.addWidget(self.stop_button)
-        run_row.addSpacing(16)
-        run_row.addWidget(QLabel("Timeout per check:"))
-        self.timeout_spin = QSpinBox()
-        self.timeout_spin.setRange(1, 3600)
-        self.timeout_spin.setSuffix(" s")
-        self.timeout_spin.setToolTip(
-            "The most time one tool may spend on one check (e.g. SPIN on the soundness check), "
-            "counting every process it starts. When it runs out, the tool is killed and that "
-            "check is reported as ERROR (timed out). Saved for next time."
-        )
-        try:
-            saved = int(self._settings.value(_TIMEOUT_SETTING, _DEFAULT_TIMEOUT))
-        except (TypeError, ValueError):
-            saved = _DEFAULT_TIMEOUT
-        self.timeout_spin.setValue(saved)
-        self.timeout_spin.valueChanged.connect(self._on_timeout_changed)
-        run_row.addWidget(self.timeout_spin)
-        self.worst_case_label = QLabel()
-        run_row.addWidget(self.worst_case_label)
         run_row.addStretch()
         self.content_layout.addLayout(run_row)
+
+        # One limit per model checker. A "check" is one tool on one formula: the soundness
+        # formula, or one part's semantic-spread formula -- so 1 + n checks per tool for n parts.
+        timeout_row = QHBoxLayout()
+        timeout_row.addWidget(QLabel("Timeout per check:"))
+        try:
+            shared = int(self._settings.value(_TIMEOUT_SETTING, _DEFAULT_TIMEOUT))
+        except (TypeError, ValueError):
+            shared = _DEFAULT_TIMEOUT
+        self.timeout_spins: dict[str, QSpinBox] = {}
+        for tool in _TOOLS:
+            spin = QSpinBox()
+            spin.setRange(1, 3600)
+            spin.setSuffix(" s")
+            spin.setToolTip(
+                f"The most time {tool} may spend on one check (one formula), counting every "
+                "process it starts. When it runs out, the tool is killed and that check is "
+                "reported as ERROR (timed out). Saved for next time."
+            )
+            try:
+                value = int(self._settings.value(_TOOL_TIMEOUT_SETTING.format(tool=tool.lower()), shared))
+            except (TypeError, ValueError):
+                value = shared
+            spin.setValue(value)
+            spin.valueChanged.connect(lambda v, t=tool: self._on_timeout_changed(t, v))
+            timeout_row.addSpacing(8)
+            timeout_row.addWidget(QLabel(f"{tool}"))
+            timeout_row.addWidget(spin)
+            self.timeout_spins[tool] = spin
+        timeout_row.addStretch()
+        self.content_layout.addLayout(timeout_row)
+        self.worst_case_label = QLabel()
+        self.worst_case_label.setWordWrap(True)
+        set_status(self.worst_case_label, "muted")
+        self.content_layout.addWidget(self.worst_case_label)
 
         self.progress_label = QLabel()
         self.content_layout.addWidget(self.progress_label)
@@ -117,20 +139,30 @@ class DecompositionValidationPage(WizardPage):
 
         self.content_layout.addStretch()
 
-    def _on_timeout_changed(self, value: int) -> None:
-        self._settings.setValue(_TIMEOUT_SETTING, value)
+    def _on_timeout_changed(self, tool: str, value: int) -> None:
+        self._settings.setValue(_TOOL_TIMEOUT_SETTING.format(tool=tool.lower()), value)
         self._update_worst_case()
 
+    def _timeouts(self) -> dict[str, int]:
+        return {tool: spin.value() for tool, spin in self.timeout_spins.items()}
+
     def _update_worst_case(self) -> None:
-        """Upper bound for one validation: (soundness + one spread check per part) x 3 tools
-        x the timeout -- reached only if every single check runs out of time."""
+        """Spells out how the limits add up for the selected split: each tool runs 1 + n
+        checks (soundness + one spread check per part), each capped at that tool's limit, and
+        the tools run one after another -- reached only if every check runs out of time."""
         subs = self.state.active_sub_formulas()
         if len(subs) < 2:
             self.worst_case_label.clear()
             return
-        seconds = (1 + len(subs)) * 3 * self.timeout_spin.value()
-        text = f"{seconds / 60:.0f} min" if seconds >= 120 else f"{seconds} s"
-        self.worst_case_label.setText(f"(worst case for this split: {text})")
+        checks = 1 + len(subs)
+        per_tool = {tool: checks * limit for tool, limit in self._timeouts().items()}
+        parts = ", ".join(f"{tool} {checks} × {self.timeout_spins[tool].value()} s = {_minutes(t)}"
+                          for tool, t in per_tool.items())
+        self.worst_case_label.setText(
+            f"This split has {checks} checks per tool (soundness + {len(subs)} parts). "
+            f"Most time each tool can take: {parts}. "
+            f"Whole validation at most {_minutes(sum(per_tool.values()))}, only if every check times out."
+        )
 
     def _update_progress(self) -> None:
         elapsed = time.monotonic() - self._started_at
@@ -231,7 +263,7 @@ class DecompositionValidationPage(WizardPage):
             return  # one validation at a time
         self._render_what_is_tested()
         variables = list(self.state.fret_import.variables)
-        timeout = self.timeout_spin.value()
+        timeout = self._timeouts()
         key = self.state.decomposition_key()
         self._cancel = cancel = threading.Event()
         self._started_at = time.monotonic()
@@ -241,14 +273,30 @@ class DecompositionValidationPage(WizardPage):
         self._update_progress()
         self._elapsed_timer.start()
         # Off the GUI thread: a long check used to freeze the window ("not responding").
-        self._validation_thread = run_in_background(
-            self,
-            lambda: validate_decomposition(
+        context = self._log_context()
+        strength = self.state.split_strengths.get(req.reqid)
+
+        def _validate_and_build_row():
+            validation = validate_decomposition(
                 req.pt_formula, req.ft_formula, sub_formulas, variables,
                 timeout_seconds=timeout, cancel=cancel,
-            ),
-            lambda validation, exc: self._on_validation_done(req, sub_formulas, key, validation, exc),
-            busy_widgets=(self.validate_button, self.timeout_spin),
+            )
+            # Built here too, off the GUI thread: the row's complexity columns call Spot, which
+            # can take its full timeout per formula on large bounded formulas.
+            row = None
+            if context is not None and len(sub_formulas) >= 2:
+                row = evaluation_row(
+                    requirement=req, sub_formulas=sub_formulas, validation=validation,
+                    variables=variables, split_strength=strength, **context,
+                )
+            return validation, row
+
+        self._validation_thread = run_in_background(
+            self,
+            _validate_and_build_row,
+            lambda result, exc: self._on_validation_done(
+                req, sub_formulas, key, *(result if result is not None else (None, None)), exc),
+            busy_widgets=(self.validate_button, *self.timeout_spins.values()),
         )
 
     def _on_stop_clicked(self) -> None:
@@ -257,7 +305,16 @@ class DecompositionValidationPage(WizardPage):
             self.stop_button.setEnabled(False)
             self.progress_label.setText("Stopping…")
 
-    def _on_validation_done(self, req, sub_formulas, key, validation, exc) -> None:
+    def _log_context(self) -> dict | None:
+        if not self.state.use_case_dir or not self.state.fret_import:
+            return None
+        return {
+            "use_case": Path(self.state.use_case_dir).name,
+            "declared_names": {v.name for v in self.state.fret_import.variables},
+            "source_file": self.state.fret_import_path,
+        }
+
+    def _on_validation_done(self, req, sub_formulas, key, validation, row, exc) -> None:
         self._validation_thread = None
         self._cancel = None
         self._elapsed_timer.stop()
@@ -278,29 +335,19 @@ class DecompositionValidationPage(WizardPage):
         if self.state.decomposition_key() == key:
             self._render(validation)
         self._log_key = key
-        self._log_evaluation(req, sub_formulas, validation)
+        self._log_evaluation(sub_formulas, validation, row)
 
-    def _log_evaluation(self, req, sub_formulas, validation) -> None:
+    def _log_evaluation(self, sub_formulas, validation, row) -> None:
         """Appends this validation to the use case's evaluation log. An unsplit requirement
         (validated against itself) isn't a decomposition, so it's not logged."""
         if len(sub_formulas) < 2:
             set_status(self.log_label, "muted")
             self.log_label.setText("Not logged: the requirement isn't split.")
             return
-        if not self.state.use_case_dir:
+        if not self.state.use_case_dir or row is None:
             set_status(self.log_label, "danger")
             self.log_label.setText("Not logged: no use case folder (import a file on page 1).")
             return
-        row = evaluation_row(
-            use_case=Path(self.state.use_case_dir).name,
-            requirement=req,
-            sub_formulas=sub_formulas,
-            validation=validation,
-            declared_names={v.name for v in self.state.fret_import.variables},
-            source_file=self.state.fret_import_path,
-            variables=self.state.fret_import.variables,
-            split_strength=self.state.split_strengths.get(req.reqid),
-        )
         try:
             path = append_evaluation(self.state.use_case_dir, row)
         except OSError as exc:

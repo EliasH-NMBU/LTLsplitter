@@ -506,7 +506,12 @@ def test_validate_decomposition_hands_the_timeout_to_every_tool_check(monkeypatc
     subs = [SubFormula("r1.1", "(H a)", "(G a)"), SubFormula("r1.2", "(H b)", "(G b)")]
     v = ec.validate_decomposition("(H (a & b))", "(G (a & b))", subs, [], timeout_seconds=7)
 
-    assert seen == [7] * 9 and v.timeout_seconds == 7
+    assert seen == [7] * 9 and v.timeouts == {"nuXmv": 7, "Spot": 7, "SPIN": 7}
+
+    seen.clear()
+    ec.validate_decomposition("(H (a & b))", "(G (a & b))", subs, [],
+                              timeout_seconds={"nuXmv": 300, "Spot": 30, "SPIN": 60})
+    assert seen == [300, 30, 60] * 3  # soundness + 2 parts, tools in order
 
 
 def test_nuxmv_model_declares_only_the_variables_the_check_needs():

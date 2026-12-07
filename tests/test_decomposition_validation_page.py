@@ -229,7 +229,10 @@ def test_retry_button_only_shows_after_a_failed_validation(qtbot, monkeypatch):
 def _isolated_settings(tmp_path):
     from PySide6.QtCore import QSettings
     QSettings.setPath(QSettings.Format.NativeFormat, QSettings.Scope.UserScope, str(tmp_path))
-    QSettings("LTLsplitter", "LTLsplitter").remove("validation/timeout_seconds")
+    settings = QSettings("LTLsplitter", "LTLsplitter")
+    settings.remove("validation/timeout_seconds")
+    for tool in ("nuxmv", "spot", "spin"):
+        settings.remove(f"validation/timeout_seconds_{tool}")
 
 
 def test_timeout_setting_reaches_the_validation(qtbot, monkeypatch, tmp_path):
@@ -243,13 +246,28 @@ def test_timeout_setting_reaches_the_validation(qtbot, monkeypatch, tmp_path):
     monkeypatch.setattr("ltlsplitter.gui.pages.decomposition_validation.validate_decomposition", fake)
     page = DecompositionValidationPage(_state_with_import())
     qtbot.addWidget(page)
-    assert page.timeout_spin.value() == 120
-    page.timeout_spin.setValue(30)
+    assert all(spin.value() == 120 for spin in page.timeout_spins.values())
+    page.timeout_spins["nuXmv"].setValue(300)
+    page.timeout_spins["Spot"].setValue(30)
 
     page._on_validate_clicked()
     qtbot.waitUntil(lambda: page._validation_thread is None, timeout=5000)
 
-    assert seen["timeout"] == 30
+    assert seen["timeout"] == {"nuXmv": 300, "Spot": 30, "SPIN": 120}
+
+
+def test_worst_case_spells_out_each_tools_maximum(qtbot, tmp_path):
+    _isolated_settings(tmp_path)
+    state = _state_with_two_saved_splits()
+    page = DecompositionValidationPage(state)
+    qtbot.addWidget(page)
+    page.timeout_spins["nuXmv"].setValue(300)
+    page.on_show()
+
+    text = page.worst_case_label.text()
+    assert "3 checks per tool (soundness + 2 parts)" in text
+    assert "nuXmv 3 × 300 s = 15 min" in text and "Spot 3 × 120 s = 6 min" in text
+    assert "at most 27 min" in text
 
 
 def test_stop_cancels_a_running_validation_and_logs_nothing(qtbot, monkeypatch, tmp_path):

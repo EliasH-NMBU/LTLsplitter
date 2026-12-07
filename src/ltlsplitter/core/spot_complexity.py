@@ -76,10 +76,15 @@ def _run_ltlfilt_format(formula: str, fmt: str) -> str:
     # Deliberately no "-q" here (unlike equivalence_check.py's `_check_tautology_spot`) --
     # "-q" suppresses the very `--format` output this function exists to capture; it only
     # makes sense when a caller cares about the exit code alone.
-    result = subprocess.run(
-        [str(ltlfilt), "-f", formula, f"--format={fmt}"],
-        capture_output=True, text=True, timeout=_SUBPROCESS_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL,
-    )
+    try:
+        result = subprocess.run(
+            [str(ltlfilt), "-f", formula, f"--format={fmt}"],
+            capture_output=True, text=True, timeout=_SUBPROCESS_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL,
+        )
+    except subprocess.TimeoutExpired as exc:
+        # Seen on the Ventilator's bounded operators (G[0,700]): the hierarchy class never came
+        # back. Uncaught, this escaped every caller as a crash.
+        raise SpotComplexityError(f"ltlfilt timed out after {_SUBPROCESS_TIMEOUT_SECONDS}s") from exc
     if result.returncode not in (0, 1) or result.stderr.strip():
         output = (result.stdout + result.stderr).strip()
         raise SpotComplexityError(f"ltlfilt failed on format {fmt!r}:\n{output[-1500:]}")

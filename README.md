@@ -23,12 +23,12 @@ The screenshots show a run on [`tests/fixtures/UVAgricultureRobot/sRobotFRETfile
 ### Saving
 
 - **Splits and edits** are saved to a **copy** of the imported file in the use case's data folder; the original is never modified. The first save asks for a name, and later saves go into the same copy.
-- **Sub-formulas** are stored as requirements with `parent_reqid` set to the original, FRET's own convention for child requirements.
+- **Sub-formulas** are stored as requirements with `parent_reqid` set to the original, FRET's own convention for child requirements, plus an `ltlsplit_part` marker. FRET's own child requirements (e.g. FUN26 → CONT33 in the Ventilator) are ordinary requirements here: listed next to their parent, never replaced by a split of it, and never validated as its decomposition.
 - **Evaluation data**: each **Validate Decomposition** on a split requirement appends a row to `data/<use case>/decomposition_evaluations.csv` with:
   - the requirement and sub-requirement ids, and the split strength used;
   - the complexity scores below for the original and the parts;
   - each tool's soundness and semantic-spread result (PASS / FAIL / ERROR);
-  - how long it took: the whole validation, and each tool's soundness and semantic-spread checks, in seconds, plus the timeout used and which checks hit it. The timeout (default 120 s) is set on page 2 and is a hard limit per tool per check; **Stop** cancels a running validation.
+  - how long it took: the whole validation, and each tool's soundness and semantic-spread checks, in seconds, plus each tool's timeout and which checks hit it. Page 2 sets a timeout per model checker (default 120 s): a hard limit on one check, i.e. one tool on one formula. A split into n parts runs 1 + n checks per tool, so a tool takes at most (1 + n) × its timeout, and the page shows these maxima for the selected split. **Stop** cancels a running validation.
 
 ### Complexity scores
 

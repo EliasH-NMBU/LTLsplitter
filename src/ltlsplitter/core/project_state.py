@@ -97,7 +97,8 @@ class ProjectState:
         req = self.fret_import.requirement(self.selected_requirement_id)
         if req is None:
             return []
-        children = [r for r in self.fret_import.requirements if r.parent_reqid == req.reqid]
+        # Split parts only -- FRET's own child requirements aren't a decomposition of their parent.
+        children = [r for r in self.fret_import.requirements if r.split_parent == req.reqid]
         if children:
             return [SubFormula(id=c.reqid, pt_formula=c.pt_formula, ft_formula=c.ft_formula) for c in children]
         return [SubFormula(id=req.reqid, pt_formula=req.pt_formula, ft_formula=req.ft_formula)]
