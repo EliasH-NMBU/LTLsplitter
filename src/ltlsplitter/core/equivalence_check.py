@@ -8,6 +8,7 @@ import subprocess
 import threading
 import time
 import tempfile
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -40,6 +41,22 @@ def _per_tool(timeout: float | dict[str, float]) -> dict[str, float]:
 
 class ValidationCancelled(Exception):
     """The user stopped the validation; every tool process it had started has been killed."""
+
+
+class _EitherEvent:
+    """Set when either the user's Stop event or the run's own stop event is -- the run sets
+    its own when one check fails unexpectedly, so the other checks running beside it stop too."""
+
+    def __init__(self, *events: threading.Event | None):
+        self._events = [e for e in events if e is not None]
+
+    def is_set(self) -> bool:
+        return any(e.is_set() for e in self._events)
+
+
+def default_workers() -> int:
+    """How many checks run at once when parallel: one per CPU thread."""
+    return max(1, os.cpu_count() or 1)
 
 
 @dataclass
@@ -658,37 +675,63 @@ def _at_every_step(pt_formula: str) -> str:
     return f"G ({pt_formula})"
 
 
-def _check_all_tools(
-    pt_formula: str,
-    ft_formula: str,
-    variables: list[Variable],
-    timeout_seconds: float | dict[str, float] = _SUBPROCESS_TIMEOUT_SECONDS,
-    cancel: threading.Event | None = None,
-) -> list[tuple[str, _TautologyCheck, float]]:
-    # Only nuXmv supports past-time operators (H/O/S/Y) -- confirmed against the real binaries,
-    # not assumed. Spot and SPIN both only parse future-time LTL, so they validate the ft form.
-    # See the README's "which LTL form" note. (Each _check_tautology_* function already fast-
-    # paths an exact self-comparison via _is_trivial_tautology on its own -- not repeated here
-    # -- so a direct call to one of them gets the same protection as going through here.)
-    # Each tool is timed on its own (wall clock), for the evaluation log's timing columns.
-    checks = [
+def _tool_checks(pt_formula: str, ft_formula: str, variables: list[Variable]):
+    """The three checks of one formula, as (tool, run) pairs.
+
+    Only nuXmv supports past-time operators (H/O/S/Y) -- confirmed against the real binaries,
+    not assumed. Spot and SPIN both only parse future-time LTL, so they validate the ft form.
+    See the README's "which LTL form" note. (Each _check_tautology_* function already fast-
+    paths an exact self-comparison via _is_trivial_tautology on its own.)"""
+    return [
         ("nuXmv", lambda: _check_tautology_nuxmv(_at_every_step(pt_formula), variables)),
         ("Spot", lambda: _check_tautology_spot(ft_formula, variables)),
         ("SPIN", lambda: _check_tautology_spin(ft_formula, variables)),
     ]
+
+
+def _timed_check(run, limit: float, cancel) -> tuple[_TautologyCheck, float]:
+    """Runs one check under its own budget, which starts now -- not when the check was queued,
+    so waiting for a free core never eats into a check's timeout. Timed on its own (wall
+    clock), for the evaluation log's timing columns."""
+    if cancel is not None and cancel.is_set():
+        raise ValidationCancelled()
+    start = time.perf_counter()
+    token = _budget.set(_Budget.start(limit, cancel))
+    try:
+        check = run()
+    finally:
+        _budget.reset(token)
+    return check, time.perf_counter() - start
+
+
+def _run_checks(
+    jobs: list[tuple[str, object]],
+    timeout_seconds: float | dict[str, float],
+    cancel: threading.Event | None,
+    workers: int,
+) -> list[tuple[_TautologyCheck, float]]:
+    """Runs (tool, run) jobs and returns their (check, seconds) in the same order. With
+    workers > 1 up to that many run at once, each tool process on its own core; every check
+    still gets its full per-tool limit."""
     limits = _per_tool(timeout_seconds)
-    results = []
-    for tool, run in checks:
-        if cancel is not None and cancel.is_set():
-            raise ValidationCancelled()
-        start = time.perf_counter()
-        token = _budget.set(_Budget.start(limits[tool], cancel))
-        try:
-            check = run()
-        finally:
-            _budget.reset(token)
-        results.append((tool, check, time.perf_counter() - start))
-    return results
+    if workers <= 1 or len(jobs) <= 1:
+        return [_timed_check(run, limits[tool], cancel) for tool, run in jobs]
+
+    stop = threading.Event()  # set if one check fails unexpectedly, to stop the others
+    either = _EitherEvent(cancel, stop)
+    with ThreadPoolExecutor(max_workers=min(workers, len(jobs)), thread_name_prefix="mc-check") as pool:
+        futures = [pool.submit(_timed_check, run, limits[tool], either) for tool, run in jobs]
+        wait(futures, return_when=FIRST_EXCEPTION)
+        failed = next((f for f in futures if f.done() and f.exception() is not None), None)
+        if failed is not None:
+            stop.set()
+            for f in futures:
+                f.cancel()
+            wait(futures)  # the others see `stop` and kill their processes within ~0.2 s
+            if cancel is not None and cancel.is_set():
+                raise ValidationCancelled()
+            raise failed.exception()
+        return [f.result() for f in futures]
 
 
 def validate_decomposition(
@@ -698,6 +741,7 @@ def validate_decomposition(
     variables: list[Variable],
     timeout_seconds: float | dict[str, float] = _SUBPROCESS_TIMEOUT_SECONDS,
     cancel: threading.Event | None = None,
+    workers: int = 1,
 ) -> DecompositionValidation:
     """Checks, with nuXmv/Spot/SPIN, that the sub-formulas' conjunction is equivalent to the
     original formula, and that no single sub-formula is -- by itself -- already equivalent to
@@ -707,7 +751,12 @@ def validate_decomposition(
     on one formula (the soundness formula, or one part's spread formula), so a split into n
     parts runs 1 + n checks per tool, and a tool's worst case is (1 + n) x its limit.
     Each tool's check of each formula gets at most its limit of wall-clock time in
-    total (a hard limit -- see _run); setting `cancel` stops the run with ValidationCancelled."""
+    total (a hard limit -- see _run); setting `cancel` stops the run with ValidationCancelled.
+
+    `workers` is how many checks run at once. 1 runs them one after another (each check then
+    has the machine to itself, as in the earlier evaluation runs); more runs the soundness and
+    every spread check, for every tool, side by side -- each still with its full limit, so the
+    whole validation takes about as long as its slowest checks instead of their sum."""
     start = time.perf_counter()
     unique = {}
     for var in variables:
@@ -715,22 +764,27 @@ def validate_decomposition(
     variables = list(unique.values())
     conjunction_pt = _biconditional(original_pt, _conjunction([s.pt_formula for s in sub_formulas]))
     conjunction_ft = _biconditional(original_ft, _conjunction([s.ft_formula for s in sub_formulas]))
-    equivalence = [
-        _as_equivalence_result(tool, check, seconds)
-        for tool, check, seconds in _check_all_tools(conjunction_pt, conjunction_ft, variables, timeout_seconds, cancel)
-    ]
-
-    nondegeneracy: dict[str, list[ToolCheckResult]] = {}
+    # Every check of the run as one job list: soundness first, then each part's spread checks.
+    groups: list[tuple[str | None, list]] = [(None, _tool_checks(conjunction_pt, conjunction_ft, variables))]
     if len(sub_formulas) > 1:
         for sub in sub_formulas:
             sub_pt = _biconditional(original_pt, sub.pt_formula)
             sub_ft = _biconditional(original_ft, sub.ft_formula)
-            nondegeneracy[sub.id] = [
-                _as_nondegeneracy_result(tool, check, seconds)
-                for tool, check, seconds in _check_all_tools(sub_pt, sub_ft, variables, timeout_seconds, cancel)
-            ]
+            groups.append((sub.id, _tool_checks(sub_pt, sub_ft, variables)))
+    jobs = [job for _, group in groups for job in group]
+    results = iter(_run_checks(jobs, timeout_seconds, cancel, workers))
+
+    equivalence: list[ToolCheckResult] = []
+    nondegeneracy: dict[str, list[ToolCheckResult]] = {}
+    for sub_id, group in groups:
+        for tool, _ in group:
+            check, seconds = next(results)
+            if sub_id is None:
+                equivalence.append(_as_equivalence_result(tool, check, seconds))
+            else:
+                nondegeneracy.setdefault(sub_id, []).append(_as_nondegeneracy_result(tool, check, seconds))
 
     return DecompositionValidation(
         equivalence=equivalence, nondegeneracy=nondegeneracy, seconds=time.perf_counter() - start,
-        timeouts=_per_tool(timeout_seconds),
+        timeouts=_per_tool(timeout_seconds), workers=max(1, workers),
     )

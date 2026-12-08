@@ -182,6 +182,9 @@ class DecompositionValidation:
     """Wall-clock time of the whole validation (every tool, soundness and semantic spread)."""
     timeouts: dict[str, float] = field(default_factory=dict)
     """Each tool's time limit per check (one tool, one formula), e.g. {"nuXmv": 120, ...}."""
+    workers: int = 1
+    """How many checks ran at once: 1 is one after another; more means the checks shared the
+    CPU, so their times aren't directly comparable with a one-at-a-time run."""
 
     @property
     def all_passed(self) -> bool:

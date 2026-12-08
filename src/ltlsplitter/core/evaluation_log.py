@@ -80,6 +80,7 @@ COLUMNS = (
     "semantic_spread_seconds_spot",
     "semantic_spread_seconds_spin",
     "timeouts",
+    "parallel_checks",
     "all_checks_passed",
     "source_file",
 )
@@ -248,6 +249,8 @@ def _timing_columns(validation: DecompositionValidation) -> dict:
     for sub_id, results in validation.nondegeneracy.items():
         timeouts += [f"{sub_id}:{r.tool}" for r in results if r.timed_out]
     row["timeouts"] = " ".join(timeouts)
+    # How many checks ran at once (1 = one after another, as every row before this column).
+    row["parallel_checks"] = validation.workers
     return row
 
 

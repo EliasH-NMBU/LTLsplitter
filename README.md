@@ -30,6 +30,7 @@ The screenshots show a run on [`tests/fixtures/UVAgricultureRobot/sRobotFRETfile
   - the complexity scores below for the original and the parts;
   - each tool's soundness and semantic-spread result (PASS / FAIL / ERROR);
   - how long it took: the whole validation, and each tool's soundness and semantic-spread checks, in seconds, plus each tool's timeout and which checks hit it. Page 2 sets a timeout per model checker (default 120 s): a hard limit on one check, i.e. one tool on one formula. A split into n parts runs 1 + n checks per tool, so a tool takes at most (1 + n) × its timeout, and the page shows these maxima for the selected split. **Stop** cancels a running validation.
+  - **Run checks in parallel** (on by default) runs every check side by side, one per CPU thread, each still with its full timeout. Checks that share the CPU can take longer than they would alone, so the `parallel_checks` column records how many ran at once (1 = one after another). Turn it off for timings comparable with earlier one-at-a-time runs.
 
 ### Complexity scores
 

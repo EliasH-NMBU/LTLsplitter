@@ -5,11 +5,11 @@ import threading
 import time
 
 from PySide6.QtCore import QSettings, Qt, QTimer
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QMessageBox, QPushButton, QSpinBox, QVBoxLayout
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSpinBox, QVBoxLayout
 
 from pathlib import Path
 
-from ltlsplitter.core.equivalence_check import ValidationCancelled, validate_decomposition
+from ltlsplitter.core.equivalence_check import ValidationCancelled, default_workers, validate_decomposition
 from ltlsplitter.core.evaluation_log import append_evaluation, evaluation_row
 from ltlsplitter.core.llm_decompose import MissingAPIKeyError, decompose
 from ltlsplitter.core.models import FretRequirement, ToolCheckResult
@@ -24,6 +24,7 @@ _API_KEY_SETTING = "anthropic/api_key"
 _TIMEOUT_SETTING = "validation/timeout_seconds"  # the single limit of earlier versions
 _TOOL_TIMEOUT_SETTING = "validation/timeout_seconds_{tool}"
 _DEFAULT_TIMEOUT = 120
+_PARALLEL_SETTING = "validation/parallel"
 _TOOLS = ("nuXmv", "Spot", "SPIN")
 
 
@@ -92,6 +93,17 @@ class DecompositionValidationPage(WizardPage):
             self.timeout_spins[tool] = spin
         timeout_row.addStretch()
         self.content_layout.addLayout(timeout_row)
+
+        self.parallel_check = QCheckBox(f"Run checks in parallel (up to {default_workers()} at once, one per CPU thread)")
+        self.parallel_check.setToolTip(
+            "Runs every tool's soundness and semantic-spread checks side by side instead of one "
+            "after another. Each check keeps its full timeout. Faster, but the checks share the "
+            "CPU, so their logged times aren't directly comparable with one-at-a-time runs; the "
+            "evaluation log records which mode was used (parallel_checks). Saved for next time."
+        )
+        self.parallel_check.setChecked(str(self._settings.value(_PARALLEL_SETTING, "true")).lower() == "true")
+        self.parallel_check.toggled.connect(self._on_parallel_toggled)
+        self.content_layout.addWidget(self.parallel_check)
         self.worst_case_label = QLabel()
         self.worst_case_label.setWordWrap(True)
         set_status(self.worst_case_label, "muted")
@@ -143,6 +155,13 @@ class DecompositionValidationPage(WizardPage):
         self._settings.setValue(_TOOL_TIMEOUT_SETTING.format(tool=tool.lower()), value)
         self._update_worst_case()
 
+    def _on_parallel_toggled(self, checked: bool) -> None:
+        self._settings.setValue(_PARALLEL_SETTING, "true" if checked else "false")
+        self._update_worst_case()
+
+    def _workers(self) -> int:
+        return default_workers() if self.parallel_check.isChecked() else 1
+
     def _timeouts(self) -> dict[str, int]:
         return {tool: spin.value() for tool, spin in self.timeout_spins.items()}
 
@@ -158,10 +177,19 @@ class DecompositionValidationPage(WizardPage):
         per_tool = {tool: checks * limit for tool, limit in self._timeouts().items()}
         parts = ", ".join(f"{tool} {checks} × {self.timeout_spins[tool].value()} s = {_minutes(t)}"
                           for tool, t in per_tool.items())
+        total = sum(per_tool.values())
+        workers = self._workers()
+        if workers > 1:
+            limits = [limit for limit in self._timeouts().values() for _ in range(checks)]
+            # Greedy scheduling bound: everything else shared over the workers, plus the longest.
+            bound = max(limits) if len(limits) <= workers else (total - max(limits)) / workers + max(limits)
+            whole = (f"Run in parallel, so the whole validation takes at most {_minutes(min(bound, total))}, "
+                     "only if every check times out.")
+        else:
+            whole = f"Whole validation at most {_minutes(total)}, only if every check times out."
         self.worst_case_label.setText(
             f"This split has {checks} checks per tool (soundness + {len(subs)} parts). "
-            f"Most time each tool can take: {parts}. "
-            f"Whole validation at most {_minutes(sum(per_tool.values()))}, only if every check times out."
+            f"Most time each tool can take: {parts}. {whole}"
         )
 
     def _update_progress(self) -> None:
@@ -264,6 +292,7 @@ class DecompositionValidationPage(WizardPage):
         self._render_what_is_tested()
         variables = list(self.state.fret_import.variables)
         timeout = self._timeouts()
+        workers = self._workers()
         key = self.state.decomposition_key()
         self._cancel = cancel = threading.Event()
         self._started_at = time.monotonic()
@@ -279,7 +308,7 @@ class DecompositionValidationPage(WizardPage):
         def _validate_and_build_row():
             validation = validate_decomposition(
                 req.pt_formula, req.ft_formula, sub_formulas, variables,
-                timeout_seconds=timeout, cancel=cancel,
+                timeout_seconds=timeout, cancel=cancel, workers=workers,
             )
             # Built here too, off the GUI thread: the row's complexity columns call Spot, which
             # can take its full timeout per formula on large bounded formulas.
@@ -296,7 +325,7 @@ class DecompositionValidationPage(WizardPage):
             _validate_and_build_row,
             lambda result, exc: self._on_validation_done(
                 req, sub_formulas, key, *(result if result is not None else (None, None)), exc),
-            busy_widgets=(self.validate_button, *self.timeout_spins.values()),
+            busy_widgets=(self.validate_button, *self.timeout_spins.values(), self.parallel_check),
         )
 
     def _on_stop_clicked(self) -> None:

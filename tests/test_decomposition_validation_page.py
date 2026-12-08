@@ -233,13 +233,14 @@ def _isolated_settings(tmp_path):
     settings.remove("validation/timeout_seconds")
     for tool in ("nuxmv", "spot", "spin"):
         settings.remove(f"validation/timeout_seconds_{tool}")
+    settings.remove("validation/parallel")
 
 
 def test_timeout_setting_reaches_the_validation(qtbot, monkeypatch, tmp_path):
     _isolated_settings(tmp_path)
     seen = {}
 
-    def fake(original_pt, original_ft, subs, variables, timeout_seconds=None, cancel=None):
+    def fake(original_pt, original_ft, subs, variables, timeout_seconds=None, cancel=None, workers=1):
         seen["timeout"] = timeout_seconds
         return DecompositionValidation(equivalence=[ToolCheckResult(tool="nuXmv", passed=True)])
 
@@ -262,6 +263,7 @@ def test_worst_case_spells_out_each_tools_maximum(qtbot, tmp_path):
     page = DecompositionValidationPage(state)
     qtbot.addWidget(page)
     page.timeout_spins["nuXmv"].setValue(300)
+    page.parallel_check.setChecked(False)
     page.on_show()
 
     text = page.worst_case_label.text()
@@ -273,7 +275,7 @@ def test_worst_case_spells_out_each_tools_maximum(qtbot, tmp_path):
 def test_stop_cancels_a_running_validation_and_logs_nothing(qtbot, monkeypatch, tmp_path):
     from ltlsplitter.core.equivalence_check import ValidationCancelled
 
-    def slow(original_pt, original_ft, subs, variables, timeout_seconds=None, cancel=None):
+    def slow(original_pt, original_ft, subs, variables, timeout_seconds=None, cancel=None, workers=1):
         assert cancel.wait(5)
         raise ValidationCancelled()
 
@@ -303,3 +305,38 @@ def test_a_tool_error_is_shown_as_error_not_fail():
         ToolCheckResult(tool="Spot", passed=False, status="fail"),
     ])
     assert "nuXmv: ERROR" in text and "Spot: FAIL" in text
+
+
+def test_parallel_is_on_by_default_and_reaches_the_validation(qtbot, monkeypatch, tmp_path):
+    from ltlsplitter.core.equivalence_check import default_workers
+
+    _isolated_settings(tmp_path)
+    seen = []
+
+    def fake(original_pt, original_ft, subs, variables, timeout_seconds=None, cancel=None, workers=1):
+        seen.append(workers)
+        return DecompositionValidation(equivalence=[ToolCheckResult(tool="nuXmv", passed=True)])
+
+    monkeypatch.setattr("ltlsplitter.gui.pages.decomposition_validation.validate_decomposition", fake)
+    page = DecompositionValidationPage(_state_with_import())
+    qtbot.addWidget(page)
+    assert page.parallel_check.isChecked()
+
+    page._on_validate_clicked()
+    qtbot.waitUntil(lambda: page._validation_thread is None, timeout=5000)
+    page.parallel_check.setChecked(False)
+    page._on_validate_clicked()
+    qtbot.waitUntil(lambda: page._validation_thread is None, timeout=5000)
+
+    assert seen == [default_workers(), 1]
+
+
+def test_worst_case_in_parallel_is_the_longest_check_when_every_check_has_a_core(qtbot, monkeypatch, tmp_path):
+    _isolated_settings(tmp_path)
+    monkeypatch.setattr("ltlsplitter.gui.pages.decomposition_validation.default_workers", lambda: 32)
+    page = DecompositionValidationPage(_state_with_two_saved_splits())
+    qtbot.addWidget(page)
+    page.timeout_spins["nuXmv"].setValue(300)
+    page.on_show()
+
+    assert "takes at most 5 min" in page.worst_case_label.text()

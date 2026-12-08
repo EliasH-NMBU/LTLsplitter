@@ -539,3 +539,102 @@ def test_spot_reads_names_starting_with_an_operator_letter_as_one_variable():
     whole = f"(G ((! ((! FinalState) & (X FinalState))) | (X ((! ((FinalState) & (X (! FinalState)))) U done)))) & {part}"
     result = _check_tautology_spot(f"({part}) <-> ({whole})", final)
     assert result.status == "not_tautology"
+
+
+def _fake_checks(monkeypatch, fake):
+    from ltlsplitter.core import equivalence_check as ec
+
+    monkeypatch.setattr(ec, "_check_tautology_nuxmv", lambda f, v: fake("nuXmv", f))
+    monkeypatch.setattr(ec, "_check_tautology_spot", lambda f, v: fake("Spot", f))
+    monkeypatch.setattr(ec, "_check_tautology_spin", lambda f, v: fake("SPIN", f))
+
+
+def test_parallel_runs_the_checks_side_by_side_with_the_same_results(monkeypatch):
+    import time as _time
+    from ltlsplitter.core import equivalence_check as ec
+    from ltlsplitter.core.models import SubFormula
+
+    def fake(tool, formula):
+        ec._run(["sleep", "0.4"])  # a real process, under the check's own budget
+        verdict = "tautology" if "(a & b)) <-> ((G a) & (G b))" in formula or "& (H b)" in formula else "not_tautology"
+        return ec._TautologyCheck(verdict, tool)
+
+    _fake_checks(monkeypatch, fake)
+    subs = [SubFormula("r1.1", "(H a)", "(G a)"), SubFormula("r1.2", "(H b)", "(G b)")]
+    args = ("(H (a & b))", "(G (a & b))", subs, [])
+
+    start = _time.monotonic()
+    parallel = ec.validate_decomposition(*args, workers=9)
+    parallel_time = _time.monotonic() - start
+    sequential = ec.validate_decomposition(*args, workers=1)
+
+    assert parallel_time < 2  # 9 checks of 0.4 s each: about 0.4 s side by side, 3.6 s in a row
+    assert parallel.workers == 9 and sequential.workers == 1
+    as_tuples = lambda v: (
+        [(r.tool, r.passed) for r in v.equivalence],
+        {k: [(r.tool, r.passed) for r in rs] for k, rs in v.nondegeneracy.items()},
+    )
+    assert as_tuples(parallel) == as_tuples(sequential)
+    assert [r.tool for r in parallel.equivalence] == ["nuXmv", "Spot", "SPIN"]
+    assert list(parallel.nondegeneracy) == ["r1.1", "r1.2"]
+
+
+def test_parallel_checks_each_keep_their_own_timeout(monkeypatch):
+    from ltlsplitter.core import equivalence_check as ec
+    from ltlsplitter.core.models import SubFormula
+
+    seen = []
+
+    def fake(tool, formula):
+        seen.append((tool, ec._budget.get().seconds))
+        return ec._TautologyCheck("not_tautology", "")
+
+    _fake_checks(monkeypatch, fake)
+    subs = [SubFormula("r1.1", "(H a)", "(G a)"), SubFormula("r1.2", "(H b)", "(G b)")]
+    ec.validate_decomposition("(H (a & b))", "(G (a & b))", subs, [],
+                              timeout_seconds={"nuXmv": 300, "Spot": 30, "SPIN": 60}, workers=4)
+
+    assert sorted(seen) == sorted([("nuXmv", 300), ("Spot", 30), ("SPIN", 60)] * 3)
+
+
+def test_parallel_timeout_starts_when_the_check_starts_not_when_queued(monkeypatch):
+    """Two workers, four 0.6 s checks with a 1 s limit: the last two wait ~0.6 s for a free
+    worker and must still get their full second."""
+    from ltlsplitter.core import equivalence_check as ec
+
+    def fake(tool, formula):
+        ec._run(["sleep", "0.6"])
+        return ec._TautologyCheck("not_tautology", "")
+
+    jobs = [("Spot", lambda: fake("Spot", "")) for _ in range(4)]
+    results = ec._run_checks(jobs, 1.0, None, workers=2)
+    assert all(check.status == "not_tautology" for check, _ in results)
+
+
+def test_stop_during_a_parallel_run_kills_every_running_check():
+    import threading
+    import time as _time
+    from ltlsplitter.core import equivalence_check as ec
+
+    cancel = threading.Event()
+    threading.Timer(0.3, cancel.set).start()
+    jobs = [("Spot", lambda: ec._run(["sleep", "30"])) for _ in range(6)]
+    start = _time.monotonic()
+    with pytest.raises(ec.ValidationCancelled):
+        ec._run_checks(jobs, 60, cancel, workers=6)
+    assert _time.monotonic() - start < 5
+
+
+def test_an_unexpected_error_in_one_parallel_check_stops_the_others():
+    import time as _time
+    from ltlsplitter.core import equivalence_check as ec
+
+    def boom():
+        _time.sleep(0.2)
+        raise RuntimeError("tool crashed")
+
+    jobs = [("Spot", boom)] + [("SPIN", lambda: ec._run(["sleep", "30"])) for _ in range(3)]
+    start = _time.monotonic()
+    with pytest.raises(RuntimeError, match="tool crashed"):
+        ec._run_checks(jobs, 60, None, workers=4)
+    assert _time.monotonic() - start < 5
