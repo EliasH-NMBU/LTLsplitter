@@ -1,4 +1,4 @@
-"""Drives the real app offscreen through stages 1-4 on the sRobot example and grabs each page
+"""Drives the real app offscreen through stages 1-5 on the sRobot example and grabs each page
 into docs/screenshots/paper/. Uses the saved API key (real LLM calls); its imports, saved split
 and evaluation log go to a temp folder (no QSettings changes, no rows in data/). Shown paths are
 replaced with /home/user/... . Run: .venv/bin/python scripts/make_paper_screenshots.py"""
@@ -43,6 +43,7 @@ theme.theme_manager.mode = "light"  # not persisted
 theme.apply_theme(app)
 win = MainWindow()
 win.show()
+win.theme_button.hide()  # not part of the page shown in the paper
 
 
 def wait(cond, timeout=300, what=""):
@@ -156,24 +157,30 @@ wait(lambda: True)
 hide_paths(p3)
 shot("stage3_realizability.png", int(os.environ.get("H3", "520")))
 
-# -- Stage 4 ------------------------------------------------------------------------------
+# -- Stage 4: ROS 2 topics -------------------------------------------------------------------
 win.go_next()
 p4 = win.stack.widget(3)
 wait(lambda: True)
-p4._on_add_group_clicked()  # Group 1
-p4._on_add_group_clicked()  # Group 2
-pool = p4._variable_columns[0].list_widget
-g1, g2 = p4._variable_columns[1].list_widget, p4._variable_columns[2].list_widget
+fit_tree(p4.topics_tree)
+shot("stage4_topics.png")
+
+# -- Stage 5: export ----------------------------------------------------------------------
+win.go_next()
+p5 = win.stack.widget(4)
+wait(lambda: True)
+p5._on_add_group_clicked()  # Group 1
+p5._on_add_group_clicked()  # Group 2
+pool = p5._variable_columns[0].list_widget
+g1, g2 = p5._variable_columns[1].list_widget, p5._variable_columns[2].list_widget
 GROUP1 = {"state", "slowdown", "halt", "alert", "turnoffUVC"}
 for i in reversed(range(pool.count())):
     name = pool.item(i).text()
     target = g1 if name in GROUP1 else g2
     target.addItem(pool.takeItem(i))
-p4._on_auto_sort_clicked()
+p5._on_auto_sort_clicked()
 wait(lambda: True)
-p4.requirement_tree.topLevelItem(0).setExpanded(False)  # Unassigned Requirements
-fit_tree(p4.requirement_tree)
-fit_tree(p4.topics_tree)
-hide_paths(p4)
-shot("stage4_export.png", int(os.environ.get("H4", "700")))
+p5.requirement_tree.topLevelItem(0).setExpanded(False)  # Unassigned Requirements
+fit_tree(p5.requirement_tree)
+hide_paths(p5)
+shot("stage5_export.png", int(os.environ.get("H5", "700")))
 print("done")

@@ -6,14 +6,15 @@ It imports a [NASA FRET](https://github.com/NASA-SW-VnV/fret) export (or an `.sm
 
 **Linux only**: Ogma, Strix, Spot, SPIN and Kind2 are Linux tools ([why](docs/pipeline-design-research.md)).
 
-## The four pages
+## The five pages
 
 | Page | What it does | Tools |
 |---|---|---|
 | **1. Import & Split** | Import a file, pick a requirement, let the LLM suggest and perform a split. A **Split strength** slider (−2 skeptical … 0 default … +2 ambitious) sets how eagerly it splits. Also edit requirements and variables, write new ones in natural language, and mark requirements as environment assumptions. | Anthropic API |
 | **2. Decomposition Validation** | Checks that the parts together equal the original (*soundness*) and that no single part already does (*semantic spread*). A failure can be sent back to the LLM for another try. | nuXmv, Spot, SPIN |
 | **3. Realizability Check** | Checks that the whole system (every requirement, with splits replacing their originals) can be satisfied for any input. Assumptions constrain the environment instead of the system. | Strix, Kind2 |
-| **4. Ogma/Copilot Export** | Group variables by hand, **Auto Sort** places each requirement in the group that covers all its variables, then export each group as its own ROS 2 monitor package. | Ogma |
+| **4. ROS 2 Topics** | Set the ROS 2 topic each variable is read from (default `/<variable_name>`). Internal variables are computed, so they get none. | |
+| **5. Ogma/Copilot Export** | Group variables by hand, **Auto Sort** places each requirement in the group that covers all its variables, then export each group as its own ROS 2 monitor package. | Ogma |
 
 ![Import page with the UV robot FRET file loaded](docs/screenshots/02_import_loaded.png)
 ![A requirement split into two sub-formulas](docs/screenshots/04_split_suggestion.png)
@@ -86,7 +87,7 @@ Each tool is found through its environment variable, then `PATH`, then `~/.local
 | SPIN | page 2 | `SPIN_PATH` | `sudo apt install spin gcc` |
 | Strix | page 3 | `STRIX_PATH` | binary, see below |
 | Kind2 | page 3 | `KIND2_PATH` | binary, see below |
-| Ogma | page 4 | `OGMA_PATH` | `cabal`, see below |
+| Ogma | page 5 | `OGMA_PATH` | `cabal`, see below |
 
 **nuXmv and Strix**: verify each archive against its published checksums.
 
@@ -134,7 +135,7 @@ cabal install ogma-cli:ogma
 
 ## Using the generated monitor
 
-Page 4 produces a ROS 2 source package in `<output_dir>/copilot`. To build and run it:
+Page 5 produces a ROS 2 source package in `<output_dir>/copilot`. To build and run it:
 
 ```bash
 cd <output_dir>/copilot/src && runhaskell Copilot.hs && cd -   # Copilot spec -> C99

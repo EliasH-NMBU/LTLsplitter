@@ -346,32 +346,39 @@ def test_toggling_assumption_checkbox_updates_the_requirement(qtbot):
     assert state.fret_import.requirement("r2").is_assumption is False
 
 
-def test_select_all_marks_every_requirement_as_assumption(qtbot):
+def test_delete_button_and_suggest_split_only_show_for_the_selected_requirement(qtbot):
     state = _state_with_two_requirements()
     page = ImportSplitPage(state)
     qtbot.addWidget(page)
     page.on_show()
+    tree = page.requirement_tree
+    r1, r2 = tree.topLevelItem(0), tree.topLevelItem(1)
 
-    page._set_all_assumptions(True)
+    assert page.suggest_button.isHidden() and page.edit_requirement_button.isHidden()
+    assert tree.itemWidget(r1, 2) is None and tree.itemWidget(r2, 2) is None
 
-    assert state.fret_import.requirement("r1").is_assumption is True
-    assert state.fret_import.requirement("r2").is_assumption is True
-    for i in range(page.requirement_tree.topLevelItemCount()):
-        assert page.requirement_tree.topLevelItem(i).checkState(1) == Qt.CheckState.Checked
+    _select(page, "r1")
+    assert not page.suggest_button.isHidden() and not page.edit_requirement_button.isHidden()
+    assert tree.itemWidget(r1, 2).text() == "×"
+    assert tree.itemWidget(r2, 2) is None
+
+    _select(page, "r2")
+    assert tree.itemWidget(r1, 2) is None
+    assert tree.itemWidget(r2, 2) is not None
 
 
-def test_clear_all_marks_every_requirement_as_not_assumption(qtbot):
+def test_the_row_delete_button_deletes_its_requirement(qtbot, monkeypatch):
     state = _state_with_two_requirements()
-    for req in state.fret_import.requirements:
-        req.is_assumption = True
     page = ImportSplitPage(state)
     qtbot.addWidget(page)
     page.on_show()
+    _select(page, "r1")
 
-    page._set_all_assumptions(False)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **kw: QMessageBox.StandardButton.Yes)
+    page.requirement_tree.itemWidget(page.requirement_tree.topLevelItem(0), 2).click()
 
-    assert state.fret_import.requirement("r1").is_assumption is False
-    assert state.fret_import.requirement("r2").is_assumption is False
+    assert state.fret_import.requirement("r1") is None
+    assert page.suggest_button.isHidden() and page.edit_requirement_button.isHidden()
 
 
 def test_delete_removes_a_leaf_requirement(qtbot, monkeypatch):

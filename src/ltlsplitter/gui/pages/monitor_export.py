@@ -84,10 +84,10 @@ class _VariableColumn:
 
 
 class MonitorExportPage(WizardPage):
-    title = "4. Ogma/Copilot Export"
+    title = "5. Ogma/Copilot Export"
     description = (
-        "Group variables, then Auto Sort the requirements into groups. Each group is exported "
-        "(ptLTL only) as its own ROS 2 monitor package; see the README to build and run it."
+        "Manually or auto sort requirements into groups. Each group can be exported as a "
+        "monitor package. See README for further instructions."
     )
 
     def __init__(self, state: ProjectState, parent=None):
@@ -102,18 +102,6 @@ class MonitorExportPage(WizardPage):
         self.source_file_label = QLabel()
         self.source_file_label.setWordWrap(True)
         self.content_layout.addWidget(self.source_file_label)
-
-        topics_label = QLabel(
-            "ROS topic per variable (double-click to edit):"
-        )
-        topics_label.setWordWrap(True)
-        self.content_layout.addWidget(topics_label)
-        self.topics_tree = QTreeWidget()
-        self.topics_tree.setHeaderLabels(["Variable", "Topic"])
-        self.topics_tree.setRootIsDecorated(False)
-        self.topics_tree.setMinimumHeight(120)
-        self.topics_tree.itemChanged.connect(self._on_topic_item_changed)
-        self.content_layout.addWidget(self.topics_tree)
 
         self.content_layout.addWidget(QLabel(
             "Variable groups (drag variables between columns; double-click a name to rename):"
@@ -190,7 +178,6 @@ class MonitorExportPage(WizardPage):
         self._render_source_file()
         current_variable_names = frozenset(v.name for v in self._exportable_variables())
         if current_variable_names != self._variable_set_built_for:
-            self._rebuild_topics_tree()
             self._rebuild_variable_columns_everything_unassigned()
             self._variable_set_built_for = current_variable_names
         current_reqids = frozenset(r.reqid for r in self._leaf_requirements())
@@ -214,32 +201,6 @@ class MonitorExportPage(WizardPage):
         if not self.state.fret_import:
             return []
         return [v for v in self.state.fret_import.variables if v.role != VariableRole.INTERNAL]
-
-    def _rebuild_topics_tree(self) -> None:
-        """Rebuilt only when the exportable variable set actually changes (a fresh import, or a
-        split that introduces/removes variables) -- revisiting this page otherwise must not
-        discard topic overrides the user already typed in, the same rule `on_show` already
-        follows for the grouping widgets below."""
-        variables = self._exportable_variables()
-        self.topics_tree.blockSignals(True)
-        self.topics_tree.clear()
-        for var in variables:
-            if not var.topic:
-                var.topic = f"/{var.name}"  # seed the editable default in place
-            item = QTreeWidgetItem([var.name, var.topic])
-            item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEditable)
-            item.setData(0, Qt.ItemDataRole.UserRole, var)
-            self.topics_tree.addTopLevelItem(item)
-        self.topics_tree.blockSignals(False)
-
-    def _on_topic_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
-        if column != 1:  # the Variable column (0) is shown, not meant to be renamed here
-            return
-        var = item.data(0, Qt.ItemDataRole.UserRole)
-        if var is None:
-            return
-        var.topic = item.text(1).strip() or f"/{var.name}"
-        item.setText(1, var.topic)
 
     def _render_source_file(self) -> None:
         """Shows the active FRET file -- `state.fret_import_path`, the same field `_save_split`

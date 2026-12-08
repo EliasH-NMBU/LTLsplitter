@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QDialog,
     QFileDialog,
+    QHeaderView,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -98,6 +99,9 @@ class ImportSplitPage(WizardPage):
         self._spot_pending: set[str] = set()
 
         api_key_row = QHBoxLayout()
+        self.api_key_change_button = compact(QPushButton())
+        self.api_key_change_button.clicked.connect(self._on_api_key_change_clicked)
+        api_key_row.addWidget(self.api_key_change_button)
         api_key_row.addWidget(QLabel("Anthropic API key:"))
 
         self.api_key_edit = QLineEdit(self._settings.value(_API_KEY_SETTING, ""))
@@ -110,10 +114,6 @@ class ImportSplitPage(WizardPage):
         self.api_key_status_label = QLabel()
         api_key_row.addWidget(self.api_key_status_label, 1)
 
-        self.api_key_change_button = compact(QPushButton())
-        self.api_key_change_button.clicked.connect(self._on_api_key_change_clicked)
-        api_key_row.addWidget(self.api_key_change_button)
-
         self.content_layout.addLayout(api_key_row)
 
         # Once a key is on file, it starts collapsed behind a status label + button -- not
@@ -122,7 +122,7 @@ class ImportSplitPage(WizardPage):
         self._update_api_key_visibility()
 
         import_row = QHBoxLayout()
-        import_button = QPushButton("Import FRET/SMV file...")
+        import_button = QPushButton("Import FRET/SMV file")
         import_button.clicked.connect(self._on_import_clicked)
         self.import_label = QLabel("(no file imported)")
         import_row.addWidget(import_button)
@@ -130,30 +130,31 @@ class ImportSplitPage(WizardPage):
         self.content_layout.addLayout(import_row)
 
         data_row = QHBoxLayout()
-        data_row.addWidget(QLabel("Data folder:"))
         self.data_root_label = QLabel()
         self.data_root_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        data_row.addWidget(self.data_root_label, 1)
-        data_root_button = compact(QPushButton("Change..."))
+        data_root_button = compact(QPushButton("Change"))
         data_root_button.setToolTip(
             "Where each use case gets its own folder (created on import) holding its saved split "
             "file and the evaluation log page 2 appends to."
         )
         data_root_button.clicked.connect(self._on_change_data_root_clicked)
         data_row.addWidget(data_root_button)
+        data_row.addWidget(QLabel("Data folder:"))
+        data_row.addWidget(self.data_root_label, 1)
         self.content_layout.addLayout(data_row)
         self._refresh_data_root_label()
 
         edit_row = QHBoxLayout()
-        self.new_requirement_button = QPushButton("New Requirement...")
+        self.new_requirement_button = QPushButton("New Requirement")
         self.new_requirement_button.setToolTip(
             "Write a requirement in natural language and let the LLM define it in ptLTL and ftLTL."
         )
         self.new_requirement_button.clicked.connect(self._on_new_requirement_clicked)
-        self.edit_requirement_button = QPushButton("Edit Requirement...")
+        self.edit_requirement_button = QPushButton("Edit Requirement")
         self.edit_requirement_button.setToolTip("Change the selected requirement's text or formulas.")
         self.edit_requirement_button.clicked.connect(self._on_edit_requirement_clicked)
-        self.variable_table_button = QPushButton("Variable Table...")
+        self.edit_requirement_button.setVisible(False)  # shown once a requirement is selected
+        self.variable_table_button = QPushButton("Variable Table")
         self.variable_table_button.setToolTip(
             "Show every variable, add new ones and edit existing ones (type, role, range, topic, ...)."
         )
@@ -176,18 +177,6 @@ class ImportSplitPage(WizardPage):
         left.addWidget(QLabel("Requirements in file (splits nested under their original):"))
 
         assumption_actions_row = QHBoxLayout()
-        select_all_button = QPushButton("Select All")
-        select_all_button.setToolTip("Mark every requirement as an environment assumption.")
-        select_all_button.clicked.connect(lambda: self._set_all_assumptions(True))
-        clear_all_button = QPushButton("Clear All")
-        clear_all_button.setToolTip("Mark every requirement as a system guarantee (not an assumption).")
-        clear_all_button.clicked.connect(lambda: self._set_all_assumptions(False))
-        delete_button = QPushButton("Delete")
-        delete_button.setToolTip(
-            "Delete the selected requirement from this session -- if it's a split's parent, "
-            "its sub-formulas are deleted with it."
-        )
-        delete_button.clicked.connect(self._on_delete_clicked)
         self.search_button = QPushButton("LTLsplit search")
         self.search_button.setToolTip(
             "Asks the LLM about every requirement in the tree and highlights the ones it "
@@ -195,9 +184,6 @@ class ImportSplitPage(WizardPage):
             "accepted or rejected."
         )
         self.search_button.clicked.connect(self._on_search_clicked)
-        assumption_actions_row.addWidget(select_all_button)
-        assumption_actions_row.addWidget(clear_all_button)
-        assumption_actions_row.addWidget(delete_button)
         assumption_actions_row.addWidget(self.search_button)
         assumption_actions_row.addStretch()
         left.addLayout(assumption_actions_row)
@@ -208,8 +194,14 @@ class ImportSplitPage(WizardPage):
 
         self._shown_reqid: str | None = None  # the requirement the panel was last set up for
         self.requirement_tree = QTreeWidget()
-        self.requirement_tree.setColumnCount(2)
-        self.requirement_tree.setHeaderLabels(["Requirement", "Assumption"])
+        self.requirement_tree.setColumnCount(3)
+        self.requirement_tree.setHeaderLabels(["Requirement", "Assumption", ""])
+        header = self.requirement_tree.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        header.resizeSection(2, 28)
         self.requirement_tree.setItemDelegate(
             _SearchHighlightDelegate(lambda reqid: reqid in self.state.recommended_split_reqids, self.requirement_tree)
         )
@@ -289,6 +281,7 @@ class ImportSplitPage(WizardPage):
 
         self.suggest_button = compact(QPushButton("Suggest Split (LLM)"))
         self.suggest_button.clicked.connect(self._on_suggest_clicked)
+        self.suggest_button.setVisible(False)  # shown once a requirement is selected
         right.addWidget(self.suggest_button)
 
         self.suggestion_label = QLabel()
@@ -485,15 +478,6 @@ class ImportSplitPage(WizardPage):
         if req is not None:
             req.is_assumption = item.checkState(1) == Qt.CheckState.Checked
 
-    def _set_all_assumptions(self, value: bool) -> None:
-        """Bulk-toggle every requirement's Assumption checkbox at once -- doing this one row at
-        a time via `_on_assumption_toggled` doesn't scale to a file with many requirements."""
-        if not self.state.fret_import:
-            return
-        for req in self.state.fret_import.requirements:
-            req.is_assumption = value
-        self._refresh_requirement_tree()
-
     def _on_delete_clicked(self) -> None:
         if not self.state.fret_import:
             return
@@ -544,9 +528,27 @@ class ImportSplitPage(WizardPage):
 
         self._refresh_requirement_tree()
 
-    def _on_requirement_selected(self, current: QTreeWidgetItem | None, _previous: QTreeWidgetItem | None) -> None:
+    def _make_delete_row_button(self) -> QPushButton:
+        button = compact(QPushButton("×"))
+        button.setFixedWidth(22)
+        button.setStyleSheet("padding: 2px 0px;")  # the theme's side padding leaves no room for "×"
+        button.setToolTip(
+            "Delete this requirement from the session. If it's a split's parent, its "
+            "sub-formulas are deleted with it."
+        )
+        button.clicked.connect(self._on_delete_clicked)
+        return button
+
+    def _on_requirement_selected(self, current: QTreeWidgetItem | None, previous: QTreeWidgetItem | None) -> None:
+        # The delete "×" sits only on the selected row, right of its Assumption box.
+        if previous is not None:
+            try:
+                self.requirement_tree.removeItemWidget(previous, 2)
+            except RuntimeError:
+                pass  # the previous row went away with a tree rebuild
         if current is None:
             return
+        self.requirement_tree.setItemWidget(current, 2, self._make_delete_row_button())
         reqid = current.data(0, Qt.ItemDataRole.UserRole)
         if reqid == self._shown_reqid:
             # The same requirement re-selected after the tree was rebuilt (e.g. by saving a
@@ -571,6 +573,8 @@ class ImportSplitPage(WizardPage):
         req = None
         if self.state.fret_import and self.state.selected_requirement_id:
             req = self.state.fret_import.requirement(self.state.selected_requirement_id)
+        self.suggest_button.setVisible(req is not None)
+        self.edit_requirement_button.setVisible(req is not None)
         if req is None:
             self.formula_label.setText("(select a requirement)")
             self.variables_label.clear()

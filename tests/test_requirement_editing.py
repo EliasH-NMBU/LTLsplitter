@@ -207,7 +207,8 @@ def test_adding_a_variable_from_the_requirement_dialog_clears_the_undeclared_war
 def test_save_button_writes_deletions_and_assumption_changes(qtbot, monkeypatch, tmp_path):
     page = _page(qtbot, monkeypatch, tmp_path)
     page.state.fret_import.requirements.append(FretRequirement(reqid="r2", fulltext="", pt_formula="(H a)", ft_formula="(G a)"))
-    page._set_all_assumptions(True)
+    for req in page.state.fret_import.requirements:
+        req.is_assumption = True
     page.state.fret_import.requirements = [r for r in page.state.fret_import.requirements if r.reqid != "r2"]
 
     page.save_button.click()

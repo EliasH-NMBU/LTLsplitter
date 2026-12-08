@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from PySide6.QtWidgets import QFrame, QLabel, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
 
 from ltlsplitter.core.project_state import ProjectState
 
@@ -34,7 +34,11 @@ class WizardPage(QWidget):
         title_label = QLabel(self.title)
         title_label.setObjectName("pageTitle")  # styled by theme.py's QLabel#pageTitle rule,
         # so it follows a theme toggle instead of being locked to the color baked in here.
-        self.content_layout.addWidget(title_label)
+        # MainWindow puts its dark/light mode button at the right end of this row.
+        self.title_row = QHBoxLayout()
+        self.title_row.addWidget(title_label)
+        self.title_row.addStretch()
+        self.content_layout.addLayout(self.title_row)
 
         description_label = QLabel(self.description)
         description_label.setWordWrap(True)
