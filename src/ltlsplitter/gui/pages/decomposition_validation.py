@@ -14,6 +14,7 @@ from ltlsplitter.core.evaluation_log import append_evaluation, evaluation_row
 from ltlsplitter.core.llm_decompose import MissingAPIKeyError, decompose
 from ltlsplitter.core.models import FretRequirement, ToolCheckResult
 from ltlsplitter.core.project_state import ProjectState
+from ltlsplitter.gui.counterexample_dialog import CounterexampleDialog
 from ltlsplitter.gui.pages.base import WizardPage
 from ltlsplitter.gui.theme import compact, set_status, theme_manager
 from ltlsplitter.gui.worker import run_in_background
@@ -32,6 +33,13 @@ def _minutes(seconds: float) -> str:
     return f"{seconds / 60:.0f} min" if seconds >= 120 else f"{seconds:.0f} s"
 
 _DETAILS_SHOWN = 160
+
+
+def _clear(layout) -> None:
+    while layout.count():
+        widget = layout.takeAt(0).widget()
+        if widget is not None:
+            widget.deleteLater()
 
 
 def _short(details: str) -> str:
@@ -135,12 +143,17 @@ class DecompositionValidationPage(WizardPage):
         self.equivalence_label.setWordWrap(True)
         self.equivalence_label.setTextFormat(Qt.TextFormat.RichText)
         self.content_layout.addWidget(self.equivalence_label)
+        self.equivalence_cx_row = QHBoxLayout()  # "Show SPIN counterexample", when there is one
+        self.content_layout.addLayout(self.equivalence_cx_row)
 
         self.content_layout.addWidget(QLabel("Non-degeneracy (no sub-formula alone ≡ original):"))
         self.nondegeneracy_label = QLabel()
         self.nondegeneracy_label.setWordWrap(True)
         self.nondegeneracy_label.setTextFormat(Qt.TextFormat.RichText)
         self.content_layout.addWidget(self.nondegeneracy_label)
+        self.spread_cx_row = QHBoxLayout()  # one button per part a tool found a counterexample for
+        self.content_layout.addLayout(self.spread_cx_row)
+        self.counterexample_dialog: CounterexampleDialog | None = None
 
         retry_row = QVBoxLayout()
         self.retry_button = compact(QPushButton("Retry split with LLM (using this failure as feedback)"))
@@ -265,6 +278,7 @@ class DecompositionValidationPage(WizardPage):
 
     def _render(self, validation) -> None:
         self.retry_button.setVisible(validation is not None and not validation.all_passed)
+        self._render_counterexample_buttons(validation)
         if validation is None:
             self.equivalence_label.setText("(not validated yet)")
             self.nondegeneracy_label.setText("")
@@ -279,6 +293,54 @@ class DecompositionValidationPage(WizardPage):
             self.nondegeneracy_label.setText("<br><br>".join(blocks))
         else:
             self.nondegeneracy_label.setText("(single formula, not split -- nothing to check)")
+
+    def _render_counterexample_buttons(self, validation) -> None:
+        """A button for each run a tool found on which the checked formulas disagree: under
+        soundness when the split failed, under semantic spread for each part that differs from
+        the original (which those checks require)."""
+        _clear(self.equivalence_cx_row)
+        _clear(self.spread_cx_row)
+        if validation is None:
+            return
+        for result in validation.equivalence:
+            if result.counterexample is not None:
+                button = compact(QPushButton(f"Show {result.tool} counterexample"))
+                button.setToolTip(f"The run {result.tool} found on which the original and the parts together disagree.")
+                button.clicked.connect(lambda _=False, r=result: self._show_counterexample(None, r))
+                self.equivalence_cx_row.addWidget(button)
+        spread = [(sub_id, r) for sub_id, results in validation.nondegeneracy.items()
+                  for r in results if r.counterexample is not None]
+        if spread:
+            self.spread_cx_row.addWidget(QLabel("Counterexamples:"))
+        for sub_id, result in spread:
+            button = compact(QPushButton(f"{sub_id} ({result.tool})"))
+            button.setToolTip(f"The run {result.tool} found on which {sub_id} alone and the original disagree.")
+            button.clicked.connect(lambda _=False, s=sub_id, r=result: self._show_counterexample(s, r))
+            self.spread_cx_row.addWidget(button)
+        for row in (self.equivalence_cx_row, self.spread_cx_row):
+            if row.count():
+                row.addStretch()
+
+    def _show_counterexample(self, sub_id: str | None, result: ToolCheckResult) -> None:
+        """`sub_id` None is the soundness check, otherwise that part's semantic-spread check."""
+        tool = result.tool
+        if sub_id is None:
+            parts = " & ".join(s.id for s in self.state.active_sub_formulas()) or "the parts"
+            right = f"Parts together ({parts})"
+            explanation = (
+                f"{tool} found a run on which the original and the parts together disagree, so the "
+                "split doesn't mean the same as the original."
+            )
+        else:
+            right = sub_id
+            explanation = (
+                f"{tool} found a run on which {sub_id} alone and the original disagree, so {sub_id} "
+                "alone isn't equivalent to the original, as the semantic-spread check requires."
+            )
+        self.counterexample_dialog = CounterexampleDialog(
+            result.counterexample, tool, explanation, "Original", right, parent=self,
+        )
+        self.counterexample_dialog.show()
 
     def _on_validate_clicked(self) -> None:
         req = self._selected_requirement()

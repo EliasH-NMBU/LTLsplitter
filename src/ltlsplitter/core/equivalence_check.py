@@ -14,7 +14,9 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
+from ltlsplitter.core.counterexample import holds_on_lasso, parse_spin_replay
 from ltlsplitter.core.models import (
+    Counterexample,
     DecompositionValidation,
     SubFormula,
     ToolCheckResult,
@@ -222,6 +224,7 @@ class _TautologyCheck:
 
     status: Literal["tautology", "not_tautology", "error"]
     details: str = ""
+    counterexample: Counterexample | None = None
 
 
 def _timed_out(check: _TautologyCheck) -> bool:
@@ -233,7 +236,7 @@ def _as_equivalence_result(tool: str, check: _TautologyCheck, seconds: float | N
     status = {"tautology": "pass", "not_tautology": "fail"}.get(check.status, "error")
     return ToolCheckResult(
         tool=tool, passed=status == "pass", details=check.details, status=status,
-        seconds=seconds, timed_out=_timed_out(check),
+        seconds=seconds, timed_out=_timed_out(check), counterexample=check.counterexample,
     )
 
 
@@ -242,7 +245,7 @@ def _as_nondegeneracy_result(tool: str, check: _TautologyCheck, seconds: float |
     status = {"not_tautology": "pass", "tautology": "fail"}.get(check.status, "error")
     return ToolCheckResult(
         tool=tool, passed=status == "pass", details=check.details, status=status,
-        seconds=seconds, timed_out=_timed_out(check),
+        seconds=seconds, timed_out=_timed_out(check), counterexample=check.counterexample,
     )
 
 
@@ -434,14 +437,19 @@ def _promela_var_declaration(var: Variable, literal_values: list[str], start_fir
     return f"int {var.name} = {initial};", f"if {branches} fi;"
 
 
+def _promela_free_vars(formula: str, variables: list[Variable]) -> list[Variable]:
+    """The variables the Promela model declares and reassigns, in the order it assigns them."""
+    referenced = set(re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", formula))
+    return [v for v in variables if v.name in referenced]
+
+
 def _promela_model(formula: str, variables: list[Variable], start_first: bool) -> str:
     """A free-running model: every proposition is reassigned nondeterministically forever, so
     the never claim sees every possible value sequence. All variables are reassigned together
     in one atomic{} step -- not one at a time -- so every state is a fresh, independent,
     complete valuation (matching the free Kripke structure nuXmv/Spot use here), rather than
     only ever differing from the previous state in a single variable."""
-    referenced = set(re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", formula))
-    free_vars = [v for v in variables if v.name in referenced]
+    free_vars = _promela_free_vars(formula, variables)
 
     typed_names = {v.name for v in free_vars if v.type != VariableType.BOOL}
     comparisons, _ = extract_typed_comparisons(formula, typed_names)
@@ -504,14 +512,62 @@ def _spin_safe_names(formula: str, variables: list[Variable]) -> tuple[str, list
     return formula, variables
 
 
+def _spin_counterexample(
+    spin: Path, workdir: Path, shown: str, checked: str, free_vars: list[Variable], original_names: dict[str, str],
+) -> Counterexample | None:
+    """Replays the trail pan just wrote (spin -t) to read the run it found. `shown` is the
+    checked biconditional as the user wrote it, `checked` the same after internal-variable
+    substitution, which LTLsplitter evaluates on the run to confirm the two sides disagree.
+    Best effort: the verdict rests on pan's own error count, so a replay that can't run gives
+    no counterexample, and one that can't be read keeps only SPIN's output."""
+    try:
+        replay = _run([str(spin), "-t", "-p", "model.pml"], cwd=workdir)
+    except subprocess.TimeoutExpired:
+        return None
+    raw = (replay.stdout + replay.stderr)[-100_000:]
+    names = [original_names.get(v.name, v.name) for v in free_vars]
+    sides = _split_top_level_biconditional(shown)
+    left, right = (_strip_enclosing_parens(side.strip()) for side in sides) if sides else (shown, "")
+    counterexample = Counterexample(variables=names, left=left, right=right, raw=raw)
+
+    parsed = parse_spin_replay(raw, [v.name for v in free_vars])
+    if parsed is None:
+        return counterexample
+    spin_steps, loop_start = parsed
+    booleans = {v.name for v in free_vars if v.type == VariableType.BOOL}
+    counterexample.steps = [
+        {original_names.get(name, name): bool(value) if name in booleans else value for name, value in step.items()}
+        for step in spin_steps
+    ]
+    counterexample.loop_start = loop_start
+
+    checked_sides = _split_top_level_biconditional(checked)
+    if checked_sides is not None:
+        # A trace that ends (no loop) is a counterexample with any continuation; repeating its
+        # last step is one.
+        loop = len(counterexample.steps) - 1 if loop_start is None else loop_start
+        holds = []
+        for side in checked_sides:
+            try:
+                holds.append(holds_on_lasso(side, counterexample.steps, loop))
+            except ValueError:
+                holds.append(None)
+        counterexample.left_holds, counterexample.right_holds = holds
+    return counterexample
+
+
 def _check_tautology_spin(formula: str, variables: list[Variable]) -> _TautologyCheck:
     if _is_trivial_tautology(formula):
         return _TautologyCheck("tautology")
 
+    shown = formula
     formula = _substitute_internal_variables(formula, variables)
     if _is_trivial_tautology(formula):
         return _TautologyCheck("tautology")
+    checked = formula
+    spin_variables = variables
     formula, variables = _spin_safe_names(formula, variables)
+    original_names = {renamed.name: v.name for v, renamed in zip(spin_variables, variables)}
 
     typed_names = {v.name for v in variables if v.type != VariableType.BOOL}
     comparisons, leftover = extract_typed_comparisons(formula, typed_names)
@@ -639,13 +695,17 @@ def _check_tautology_spin(formula: str, variables: list[Variable]) -> _Tautology
             output = run.stdout + run.stderr
             last_output = output
 
-        errors_match = re.search(r"errors:\s*(\d+)", output)
-        depth_match = re.search(r"depth reached (\d+)", output)
-        if not errors_match or not depth_match:
-            return _TautologyCheck("error", f"Couldn't parse pan output:\n{output[-1500:]}")
+            errors_match = re.search(r"errors:\s*(\d+)", output)
+            depth_match = re.search(r"depth reached (\d+)", output)
+            if not errors_match or not depth_match:
+                return _TautologyCheck("error", f"Couldn't parse pan output:\n{output[-1500:]}")
 
-        if int(errors_match.group(1)) > 0:
-            return _TautologyCheck("not_tautology", output[-1500:])
+            if int(errors_match.group(1)) > 0:
+                # Read while pan's trail file is still there; the folder goes with the block.
+                counterexample = _spin_counterexample(
+                    spin, tmp_path, shown, checked, _promela_free_vars(formula, variables), original_names,
+                )
+                return _TautologyCheck("not_tautology", output[-1500:], counterexample)
         if int(depth_match.group(1)) == 0:
             stuck_runs += 1
             continue

@@ -11,7 +11,7 @@ It imports a [NASA FRET](https://github.com/NASA-SW-VnV/fret) export (or an `.sm
 | Page | What it does | Tools |
 |---|---|---|
 | **1. Import & Split** | Import a file, pick a requirement, let the LLM suggest and perform a split. A **Split strength** slider (−2 skeptical … 0 default … +2 ambitious) sets how eagerly it splits. Also edit requirements and variables, write new ones in natural language, and mark requirements as environment assumptions. | Anthropic API |
-| **2. Decomposition Validation** | Checks that the parts together equal the original (*soundness*) and that no single part already does (*semantic spread*). A failure can be sent back to the LLM for another try. | nuXmv, Spot, SPIN |
+| **2. Decomposition Validation** | Checks that the parts together equal the original (*soundness*) and that no single part already does (*semantic spread*). A failure can be sent back to the LLM for another try. When SPIN finds a run on which two formulas disagree, a button shows that counterexample step by step, and which formula holds on it. | nuXmv, Spot, SPIN |
 | **3. Realizability Check** | Checks that the whole system (every requirement, with splits replacing their originals) can be satisfied for any input. Assumptions constrain the environment instead of the system. | Strix, Kind2 |
 | **4. ROS 2 Topics** | Set the ROS 2 topic each variable is read from (default `/<variable_name>`). Internal variables are computed, so they get none. | |
 | **5. Ogma/Copilot Export** | Group variables by hand, **Auto Sort** places each requirement in the group that covers all its variables, then export each group as its own ROS 2 monitor package. | Ogma |

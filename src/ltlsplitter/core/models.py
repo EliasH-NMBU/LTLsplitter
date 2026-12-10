@@ -158,6 +158,36 @@ class SubFormula:
 
 
 @dataclass
+class Counterexample:
+    """A run on which the two sides of a checked "A <-> B" disagree, as a model checker found
+    it (see core/counterexample.py)."""
+
+    variables: list[str] = field(default_factory=list)
+    """The free variables the tool chose values for, in display order. Internal variables were
+    replaced by their definitions before the check, so they aren't among them."""
+    steps: list[dict[str, bool | int]] = field(default_factory=list)
+    """steps[i] holds every variable's value at step i of the run. Empty when the tool's output
+    couldn't be read; `raw` still has it then."""
+    loop_start: int | None = None
+    """After the last step the run goes back to steps[loop_start] and repeats from there
+    forever. None means the trace ends at the last step, and every continuation of it is a
+    counterexample."""
+    left: str = ""
+    right: str = ""
+    """The two sides of the checked biconditional, as the tool got them (ft form)."""
+    left_holds: bool | None = None
+    right_holds: bool | None = None
+    """Whether each side holds on the run, evaluated by LTLsplitter itself; None if it couldn't
+    be evaluated. On a correctly read counterexample the two differ."""
+    raw: str = ""
+    """The tool's own output for the trace."""
+
+    @property
+    def confirmed(self) -> bool:
+        return None not in (self.left_holds, self.right_holds) and self.left_holds != self.right_holds
+
+
+@dataclass
 class ToolCheckResult:
     tool: str
     passed: bool
@@ -168,6 +198,10 @@ class ToolCheckResult:
     seconds: float | None = None
     """Wall-clock time this tool took for this one check, None if it wasn't timed."""
     timed_out: bool = False
+    counterexample: Counterexample | None = None
+    """The run the tool found on which the two checked formulas disagree, when it found one and
+    can report it (SPIN only, for now): a FAIL of the soundness check, a PASS of a semantic-
+    spread check."""
 
 
 @dataclass

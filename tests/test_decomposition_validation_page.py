@@ -340,3 +340,90 @@ def test_worst_case_in_parallel_is_the_longest_check_when_every_check_has_a_core
     page.on_show()
 
     assert "takes at most 5 min" in page.worst_case_label.text()
+
+
+def _counterexample(loop_start=1):
+    from ltlsplitter.core.models import Counterexample
+
+    return Counterexample(
+        variables=["a", "state"],
+        steps=[{"a": True, "state": 1}, {"a": False, "state": 2}, {"a": False, "state": 3}],
+        loop_start=loop_start, left="G a", right="(G a) & (G (state = 1))",
+        left_holds=False, right_holds=False, raw="spin replay text",
+    )
+
+
+def _buttons(layout) -> list[str]:
+    from PySide6.QtWidgets import QPushButton
+
+    return [layout.itemAt(i).widget().text() for i in range(layout.count())
+            if isinstance(layout.itemAt(i).widget(), QPushButton)]
+
+
+def test_counterexample_buttons_appear_only_where_a_tool_found_one(qtbot):
+    cx = _counterexample()
+    state = _state_with_two_saved_splits()
+    state.validation = DecompositionValidation(
+        equivalence=[ToolCheckResult("nuXmv", False, status="fail"),
+                     ToolCheckResult("SPIN", False, status="fail", counterexample=cx)],
+        nondegeneracy={
+            "r1.1": [ToolCheckResult("SPIN", True, status="pass", counterexample=cx)],
+            "r1.2": [ToolCheckResult("SPIN", False, status="fail")],
+        },
+    )
+    page = DecompositionValidationPage(state)
+    qtbot.addWidget(page)
+    page.on_show()
+
+    assert _buttons(page.equivalence_cx_row) == ["Show SPIN counterexample"]
+    assert _buttons(page.spread_cx_row) == ["r1.1 (SPIN)"]
+
+    state.validation = DecompositionValidation(equivalence=[ToolCheckResult("SPIN", True, status="pass")])
+    page.on_show()
+    assert _buttons(page.equivalence_cx_row) == [] and page.spread_cx_row.count() == 0
+
+
+def test_counterexample_button_opens_the_run_as_a_table(qtbot):
+    cx = _counterexample()
+    cx.left_holds = True
+    state = _state_with_two_saved_splits()
+    state.validation = DecompositionValidation(
+        equivalence=[ToolCheckResult("SPIN", False, status="fail", counterexample=cx)],
+    )
+    page = DecompositionValidationPage(state)
+    qtbot.addWidget(page)
+    page.on_show()
+
+    page.equivalence_cx_row.itemAt(0).widget().click()
+
+    dialog = page.counterexample_dialog
+    qtbot.addWidget(dialog)
+    assert dialog.windowTitle() == "SPIN counterexample"
+    assert (dialog.table.rowCount(), dialog.table.columnCount()) == (2, 3)
+    assert dialog.table.verticalHeaderItem(1).text() == "state"
+    assert dialog.table.item(0, 0).text() == "true" and dialog.table.item(1, 2).text() == "3"
+    assert "Steps 1–2 (shaded) then repeat forever" in dialog.loop_label.text()
+    assert dialog.verdict_label.text() == (
+        "On this run, Original holds, but Parts together (r1.1 & r1.2) is violated."
+    )
+    assert dialog.raw_text.isHidden()
+    dialog.raw_button.click()
+    assert not dialog.raw_text.isHidden() and dialog.raw_text.toPlainText() == "spin replay text"
+
+
+def test_counterexample_dialog_says_when_the_run_could_not_be_confirmed_or_read(qtbot):
+    from ltlsplitter.core.models import Counterexample
+    from ltlsplitter.gui.counterexample_dialog import CounterexampleDialog
+
+    unconfirmed = CounterexampleDialog(_counterexample(), "SPIN", "", "Original", "r1.1")
+    qtbot.addWidget(unconfirmed)
+    assert "read wrongly" in unconfirmed.verdict_label.text()
+
+    finite = CounterexampleDialog(_counterexample(loop_start=None), "SPIN", "", "Original", "r1.1")
+    qtbot.addWidget(finite)
+    assert "ends at step 2" in finite.loop_label.text()
+
+    unread = CounterexampleDialog(Counterexample(variables=["a"], raw="odd output"), "SPIN", "", "Original", "r1.1")
+    qtbot.addWidget(unread)
+    assert "Couldn't read the run" in unread.loop_label.text()
+    assert not unread.raw_text.isHidden() and unread.table.isHidden()
